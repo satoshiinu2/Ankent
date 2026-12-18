@@ -134,7 +134,22 @@ a `.version` sidecar holding a monotonic version number.
   change history and rollback points.
 - **Operations**: `Read`, `Write`, `Delete`, `List`.
 
-## 10. Completion Criteria (Core Runtime Milestone)
+## 10. Autonomous Loop
+
+The Autonomous Loop implements the Observe -> Execute -> Evaluate cycle
+(AGENTS.md section 4). Each tick lists pending tasks through the runtime and
+executes each one, logging outcomes. Context cancellation aborts the current
+tick.
+
+- **Observe**: `Runtime.ListPending()` returns pending tasks in priority order.
+- **Execute**: `Runtime.RunTask()` runs each task through its registered agent.
+- **Evaluate**: outcomes are logged; failed tasks remain persisted for
+  inspection and recovery.
+
+- `Tick(ctx)`: a single iteration, useful for tests.
+- `Run(ctx)`: repeats on an interval until ctx is cancelled or `Stop()` is called.
+
+## 11. Completion Criteria (Core Runtime Milestone)
 
 1. A Coordinator creates a task. (`Coordinator.CreateTask`)
 2. The task is persisted in SQLite. (`Store.Insert`)
@@ -142,10 +157,9 @@ a `.version` sidecar holding a monotonic version number.
 4. The result is persisted. (`Store.Update`)
 5. The system recovers task state after restarting. (reopen store on same DB)
 
-## 11. Future Work
+## 12. Future Work
 
 - NVIDIA NIM integration (LLM-backed reasoning and executor).
-- Autonomous loop (discover, plan, schedule, execute, evaluate).
 - Sandbox isolation backends.
 - Multi-agent: Coordinator, Core Agents, Specialist Agents.
 - Distribution across nodes.
