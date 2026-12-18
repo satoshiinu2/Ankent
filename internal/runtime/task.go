@@ -28,6 +28,7 @@ type Task struct {
 	ID        string     `json:"id"`
 	Type      string     `json:"type"`
 	Status    TaskStatus `json:"status"`
+	Priority  int        `json:"priority"`
 	Payload   []byte     `json:"payload"`
 	Result    []byte     `json:"result,omitempty"`
 	Error     string     `json:"error,omitempty"`
@@ -35,13 +36,15 @@ type Task struct {
 	UpdatedAt time.Time  `json:"updated_at"`
 }
 
-// NewTask creates a new pending task.
-func NewTask(id, taskType string, payload []byte) *Task {
+// NewTask creates a new pending task. Higher priority values are executed
+// before lower ones when the runtime dispatches pending tasks.
+func NewTask(id, taskType string, priority int, payload []byte) *Task {
 	now := time.Now()
 	return &Task{
 		ID:        id,
 		Type:      taskType,
 		Status:    TaskStatusPending,
+		Priority:  priority,
 		Payload:   payload,
 		CreatedAt: now,
 		UpdatedAt: now,

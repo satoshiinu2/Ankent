@@ -24,7 +24,7 @@ func tempStore(t *testing.T) (*Store, string) {
 
 func TestStoreInsertAndGet(t *testing.T) {
 	store, _ := tempStore(t)
-	task := NewTask("t1", "echo", []byte("hello"))
+	task := NewTask("t1", "echo", 0, []byte("hello"))
 	if err := store.Insert(task); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestStoreGetNotFound(t *testing.T) {
 
 func TestStoreUpdateAndTransition(t *testing.T) {
 	store, _ := tempStore(t)
-	task := NewTask("t1", "echo", []byte("hello"))
+	task := NewTask("t1", "echo", 0, []byte("hello"))
 	if err := store.Insert(task); err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestStoreUpdateAndTransition(t *testing.T) {
 
 func TestStoreUpdateRegressesTransition(t *testing.T) {
 	store, _ := tempStore(t)
-	task := NewTask("t1", "echo", []byte("hello"))
+	task := NewTask("t1", "echo", 0, []byte("hello"))
 	if err := store.Insert(task); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestStoreUpdateRegressesTransition(t *testing.T) {
 func TestStoreListPending(t *testing.T) {
 	store, _ := tempStore(t)
 	for i := 0; i < 3; i++ {
-		tt := NewTask(nilTaskID(i), "echo", []byte("x"))
+		tt := NewTask(nilTaskID(i), "echo", 0, []byte("x"))
 		if err := store.Insert(tt); err != nil {
 			t.Fatal(err)
 		}
@@ -148,6 +148,41 @@ func TestStoreListPending(t *testing.T) {
 	}
 }
 
+func TestStoreListOrdersByPriority(t *testing.T) {
+	store, _ := tempStore(t)
+	low := NewTask("low", "echo", 0, []byte("x"))
+	high := NewTask("high", "echo", 10, []byte("x"))
+	mid := NewTask("mid", "echo", 5, []byte("x"))
+	// Insert out of priority order
+	if err := store.Insert(low); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Insert(high); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Insert(mid); err != nil {
+		t.Fatal(err)
+	}
+
+	pending, err := store.List(TaskStatusPending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 3 {
+		t.Fatalf("pending count = %d, want 3", len(pending))
+	}
+	// Higher priority first: high(10), mid(5), low(0)
+	if pending[0].ID != "high" || pending[1].ID != "mid" || pending[2].ID != "low" {
+		t.Errorf("order = %v, want [high mid low]", func() []string {
+			ids := make([]string, len(pending))
+			for i, t := range pending {
+				ids[i] = t.ID
+			}
+			return ids
+		}())
+	}
+}
+
 func nilTaskID(i int) string {
 	return string(rune('a' + i))
 }
@@ -155,7 +190,7 @@ func nilTaskID(i int) string {
 func TestStoreRoundTripTimestamps(t *testing.T) {
 	store, _ := tempStore(t)
 	now := time.Now()
-	task := NewTask("t1", "echo", []byte("hello"))
+	task := NewTask("t1", "echo", 0, []byte("hello"))
 	task.CreatedAt = now
 	task.UpdatedAt = now
 	if err := store.Insert(task); err != nil {

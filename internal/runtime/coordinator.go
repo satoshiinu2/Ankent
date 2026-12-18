@@ -30,13 +30,14 @@ func (c *Coordinator) ID() string {
 }
 
 // CreateTask creates a new pending task and persists it through the runtime.
-// The task is returned with its assigned status and timestamps.
-func (c *Coordinator) CreateTask(ctx context.Context, taskType string, payload []byte) (*Task, error) {
-	task := NewTask(nextID(), taskType, payload)
+// Higher priority tasks are dispatched before lower priority ones. The task is
+// returned with its assigned status and timestamps.
+func (c *Coordinator) CreateTask(ctx context.Context, taskType string, priority int, payload []byte) (*Task, error) {
+	task := NewTask(nextID(), taskType, priority, payload)
 	if err := c.runtime.store.Insert(task); err != nil {
 		return nil, fmt.Errorf("coordinator create task: %w", err)
 	}
-	c.log.Info("task created", "id", task.ID, "type", task.Type, "coordinator", c.id)
+	c.log.Info("task created", "id", task.ID, "type", task.Type, "priority", task.Priority, "coordinator", c.id)
 	return task, nil
 }
 

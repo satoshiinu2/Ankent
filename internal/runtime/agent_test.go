@@ -23,7 +23,7 @@ func TestAgentRunSuccess(t *testing.T) {
 	agent := NewAgent("agent-1")
 	agent.RegisterExecutor("echo", &mockExecutor{out: []byte("result")})
 
-	task := NewTask("t1", "echo", []byte("hello"))
+	task := NewTask("t1", "echo", 0, []byte("hello"))
 	updated, err := agent.Run(context.Background(), task)
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -40,7 +40,7 @@ func TestAgentRunFailure(t *testing.T) {
 	agent := NewAgent("agent-1")
 	agent.RegisterExecutor("echo", &mockExecutor{fail: true})
 
-	task := NewTask("t1", "echo", []byte("hello"))
+	task := NewTask("t1", "echo", 0, []byte("hello"))
 	updated, err := agent.Run(context.Background(), task)
 	if err == nil {
 		t.Fatal("expected error from failing executor")
@@ -55,7 +55,7 @@ func TestAgentRunFailure(t *testing.T) {
 
 func TestAgentRunNoExecutor(t *testing.T) {
 	agent := NewAgent("agent-1")
-	task := NewTask("t1", "unknown", []byte("x"))
+	task := NewTask("t1", "unknown", 0, []byte("x"))
 	if _, err := agent.Run(context.Background(), task); !errors.Is(err, ErrExecutorNotFound) {
 		t.Errorf("expected ErrExecutorNotFound, got %v", err)
 	}
@@ -63,7 +63,7 @@ func TestAgentRunNoExecutor(t *testing.T) {
 
 func TestAgentRunNotPending(t *testing.T) {
 	agent := NewAgent("agent-1")
-	task := NewTask("t1", "echo", []byte("hello"))
+	task := NewTask("t1", "echo", 0, []byte("hello"))
 	task.Transition(TaskStatusCompleted)
 	if _, err := agent.Run(context.Background(), task); err == nil {
 		t.Fatal("expected error running non-pending task")
@@ -75,7 +75,7 @@ func TestAgentContextCancellation(t *testing.T) {
 	agent.RegisterExecutor("slow", &slowExecutor{})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	task := NewTask("t1", "slow", []byte("x"))
+	task := NewTask("t1", "slow", 0, []byte("x"))
 	if _, err := agent.Run(ctx, task); !errors.Is(err, context.Canceled) {
 		t.Errorf("expected context.Canceled, got %v", err)
 	}

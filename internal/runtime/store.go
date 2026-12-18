@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     id         TEXT PRIMARY KEY,
     type       TEXT NOT NULL,
     status     TEXT NOT NULL,
+    priority   INTEGER NOT NULL DEFAULT 0,
     payload    BLOB NOT NULL,
     result     BLOB,
     error      TEXT,
@@ -57,6 +58,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+CREATE INDEX IF NOT EXISTS idx_tasks_priority ON tasks(priority DESC, created_at);
 `
 	_, err := db.Exec(schema)
 	return err
@@ -64,26 +66,26 @@ CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 
 // Insert persists a new task. It fails if a task with the same ID already exists.
 func (s *Store) Insert(task *Task) error {
-	const q = `INSERT INTO tasks (id, type, status, payload, result, error, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-	_, err := s.db.Exec(q, task.ID, task.Type, task.Status, task.Payload, task.Result, task.Error,
+	const q = `INSERT INTO tasks (id, type, status, priority, payload, result, error, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	_, err := s.db.Exec(q, task.ID, task.Type, task.Status, task.Priority, task.Payload, task.Result, task.Error,
 		task.CreatedAt.Format(time.RFC3339Nano), task.UpdatedAt.Format(time.RFC3339Nano))
 	if err != nil {
 		return fmt.Errorf("insert task %s: %w", task.ID, err)
 	}
-	s.log.Info("task inserted", "id", task.ID, "type", task.Type, "status", task.Status)
+	s.log.Info("task inserted", "id", task.ID, "type", task.Type, "status", task.Status, "priority", task.Priority)
 	return nil
 }
 
 // Get loads a task by ID, returning ErrTaskNotFound when absent.
 func (s *Store) Get(id string) (*Task, error) {
-	const q = `SELECT id, type, status, payload, result, error, created_at, updated_at
+	const q = `SELECT id, type, status, priority, payload, result, error, created_at, updated_at
                FROM tasks WHERE id = ?`
 	task := &Task{}
 	var result, errMsg sql.NullString
 	var createdAt, updatedAt string
-	if err := s.db.QueryRow(q, id).Scan(&task.ID, &task.Type, &task.Status, &task.Payload,
-		&result, &errMsg, &createdAt, &updatedAt); err != nil {
+	if err := s.db.QueryRow(q, id).Scan(&task.ID, &task.Type, &task.Status, &task.Priority,
+		&task.Payload, &result, &errMsg, &createdAt, &updatedAt); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, ErrTaskNotFound
 		}
@@ -114,27 +116,28 @@ func (s *Store) Update(task *Task) error {
 		return err
 	}
 
-	const q = `UPDATE tasks SET type = ?, status = ?, payload = ?, result = ?, error = ?,
+	const q = `UPDATE tasks SET type = ?, status = ?, priority = ?, payload = ?, result = ?, error = ?,
                updated_at = ? WHERE id = ?`
-	_, err = s.db.Exec(q, task.Type, task.Status, task.Payload, task.Result, task.Error,
+	_, err = s.db.Exec(q, task.Type, task.Status, task.Priority, task.Payload, task.Result, task.Error,
 		task.UpdatedAt.Format(time.RFC3339Nano), task.ID)
 	if err != nil {
 		return fmt.Errorf("update task %s: %w", task.ID, err)
 	}
-	s.log.Info("task updated", "id", task.ID, "status", task.Status)
+	s.log.Info("task updated", "id", task.ID, "status", task.Status, "priority", task.Priority)
 	return nil
 }
 
-// List returns all tasks, optionally filtered by status.
+// List returns all tasks, optionally filtered by status. Results are ordered
+// by priority (higher first) and then creation time.
 func (s *Store) List(status TaskStatus) ([]*Task, error) {
 	var rows *sql.Rows
 	var err error
 	if status == "" {
-		rows, err = s.db.Query(`SELECT id, type, status, payload, result, error, created_at, updated_at
-		                        FROM tasks ORDER BY created_at`)
+		rows, err = s.db.Query(`SELECT id, type, status, priority, payload, result, error, created_at, updated_at
+		                        FROM tasks ORDER BY priority DESC, created_at`)
 	} else {
-		rows, err = s.db.Query(`SELECT id, type, status, payload, result, error, created_at, updated_at
-		                        FROM tasks WHERE status = ? ORDER BY created_at`, status)
+		rows, err = s.db.Query(`SELECT id, type, status, priority, payload, result, error, created_at, updated_at
+		                        FROM tasks WHERE status = ? ORDER BY priority DESC, created_at`, status)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("query tasks: %w", err)
@@ -146,7 +149,7 @@ func (s *Store) List(status TaskStatus) ([]*Task, error) {
 		t := &Task{}
 		var result, errMsg sql.NullString
 		var createdAt, updatedAt string
-		if err := rows.Scan(&t.ID, &t.Type, &t.Status, &t.Payload, &result, &errMsg, &createdAt, &updatedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Type, &t.Status, &t.Priority, &t.Payload, &result, &errMsg, &createdAt, &updatedAt); err != nil {
 			return nil, fmt.Errorf("scan task: %w", err)
 		}
 		if result.Valid {

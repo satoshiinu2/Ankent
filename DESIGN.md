@@ -48,6 +48,10 @@ running  ->  completed
 registered for its type). Terminal states (`completed`, `failed`, `cancelled`)
 have no outgoing transitions.
 
+Each task carries a `priority` integer (higher = more urgent). Pending tasks
+are listed and dispatched in priority order, so higher priority work is picked
+up first.
+
 Transitions are validated by `Task.Transition`. Persistence is handled by
 `Store.Update`; each persisted state is a valid state.
 
@@ -58,7 +62,8 @@ The `Runtime` ties the store, agents, and coordinator together:
 - `RegisterAgent(agent)`: registers an agent so it can receive tasks.
 - `RunTask(ctx, task)`: executes a single pending task using the best-fit
   registered agent, persisting after each transition.
-- `ListPending()`: returns all pending tasks in creation order.
+- `ListPending()`: returns all pending tasks ordered by priority (higher first),
+  then creation time.
 
 When no agent can execute a task type, the task is transitioned to `failed`
 with an explanatory error and persisted.
@@ -72,6 +77,7 @@ CREATE TABLE tasks (
     id         TEXT PRIMARY KEY,
     type       TEXT NOT NULL,
     status     TEXT NOT NULL,
+    priority   INTEGER NOT NULL DEFAULT 0,
     payload    BLOB NOT NULL,
     result     BLOB,
     error      TEXT,
@@ -79,6 +85,7 @@ CREATE TABLE tasks (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX idx_tasks_status ON tasks(status);
+CREATE INDEX idx_tasks_priority ON tasks(priority DESC, created_at);
 ```
 
 Timestamps are stored as RFC3339Nano. Tasks survive process restarts; reopening

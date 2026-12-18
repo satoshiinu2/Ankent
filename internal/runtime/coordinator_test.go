@@ -10,7 +10,7 @@ func TestCoordinatorCreateTask(t *testing.T) {
 	rt := NewRuntime(store)
 	coord := NewCoordinator("coord-1", rt)
 
-	task, err := coord.CreateTask(context.Background(), "echo", []byte("hello"))
+	task, err := coord.CreateTask(context.Background(), "echo", 5, []byte("hello"))
 	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}
@@ -22,6 +22,9 @@ func TestCoordinatorCreateTask(t *testing.T) {
 	}
 	if task.Type != "echo" {
 		t.Errorf("type = %q, want %q", task.Type, "echo")
+	}
+	if task.Priority != 5 {
+		t.Errorf("priority = %d, want %d", task.Priority, 5)
 	}
 	if string(task.Payload) != "hello" {
 		t.Errorf("payload = %q, want %q", string(task.Payload), "hello")

@@ -5,7 +5,7 @@ import (
 )
 
 func TestTaskTransitionValid(t *testing.T) {
-	task := NewTask("t1", "echo", []byte("hello"))
+	task := NewTask("t1", "echo", 0, []byte("hello"))
 	if task.Status != TaskStatusPending {
 		t.Fatalf("expected pending, got %s", task.Status)
 	}
@@ -26,7 +26,7 @@ func TestTaskTransitionValid(t *testing.T) {
 }
 
 func TestTaskTransitionInvalid(t *testing.T) {
-	task := NewTask("t1", "echo", []byte("hello"))
+	task := NewTask("t1", "echo", 0, []byte("hello"))
 	// pending -> running -> completed, then completed -> running is not allowed
 	if err := task.Transition(TaskStatusRunning); err != nil {
 		t.Fatalf("setup: %v", err)
@@ -40,7 +40,7 @@ func TestTaskTransitionInvalid(t *testing.T) {
 }
 
 func TestTaskCannotTransitionTwiceToSameTerminal(t *testing.T) {
-	task := NewTask("t1", "echo", []byte("hello"))
+	task := NewTask("t1", "echo", 0, []byte("hello"))
 	if err := task.Transition(TaskStatusRunning); err != nil {
 		t.Fatal(err)
 	}

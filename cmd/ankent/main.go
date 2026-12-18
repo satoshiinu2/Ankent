@@ -48,7 +48,7 @@ func main() {
 	ctx := context.Background()
 
 	// 4. Coordinator creates a task and persists it.
-	task, err := coord.CreateTask(ctx, "echo", []byte("hello ankent"))
+	task, err := coord.CreateTask(ctx, "echo", 1, []byte("hello ankent"))
 	if err != nil {
 		log.Error("failed to create task", "error", err)
 		os.Exit(1)

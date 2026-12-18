@@ -13,7 +13,7 @@ func TestRuntimeRunTaskEndToEnd(t *testing.T) {
 	agent.RegisterExecutor("echo", &mockExecutor{out: []byte("done")})
 	rt.RegisterAgent(agent)
 
-	task := NewTask("t1", "echo", []byte("hello"))
+	task := NewTask("t1", "echo", 0, []byte("hello"))
 	if err := rt.store.Insert(task); err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestRuntimeRunTaskRecoversAfterRestart(t *testing.T) {
 	agent.RegisterExecutor("echo", &mockExecutor{out: []byte("done")})
 	rt1.RegisterAgent(agent)
 
-	task := NewTask("t1", "echo", []byte("hello"))
+	task := NewTask("t1", "echo", 0, []byte("hello"))
 	if err := rt1.store.Insert(task); err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestRuntimeNoExecutorFailsTask(t *testing.T) {
 	store, _ := tempStore(t)
 	rt := NewRuntime(store)
 
-	task := NewTask("t1", "unregistered", []byte("x"))
+	task := NewTask("t1", "unregistered", 0, []byte("x"))
 	if err := rt.store.Insert(task); err != nil {
 		t.Fatal(err)
 	}
