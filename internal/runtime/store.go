@@ -1,0 +1,185 @@
+package runtime
+
+import (
+	"database/sql"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"time"
+
+	_ "github.com/mattn/go-sqlite3"
+)
+
+// Store persists tasks in SQLite so they survive process restarts.
+type Store struct {
+	db  *sql.DB
+	log *slog.Logger
+}
+
+// NewStore opens (or creates) the SQLite database at dbPath and returns a Store.
+func NewStore(dbPath string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		return nil, fmt.Errorf("create store dir: %w", err)
+	}
+
+	db, err := sql.Open("sqlite3", dbPath+"?_journal_mode=WAL&_foreign_keys=on")
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite db: %w", err)
+	}
+
+	if err := createSchema(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("create schema: %w", err)
+	}
+
+	return &Store{
+		db:  db,
+		log: slog.New(slog.NewTextHandler(os.Stderr, nil)),
+	}, nil
+}
+
+// Close releases the database connection.
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+func createSchema(db *sql.DB) error {
+	schema := `
+CREATE TABLE IF NOT EXISTS tasks (
+    id         TEXT PRIMARY KEY,
+    type       TEXT NOT NULL,
+    status     TEXT NOT NULL,
+    payload    BLOB NOT NULL,
+    result     BLOB,
+    error      TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+`
+	_, err := db.Exec(schema)
+	return err
+}
+
+// Insert persists a new task. It fails if a task with the same ID already exists.
+func (s *Store) Insert(task *Task) error {
+	const q = `INSERT INTO tasks (id, type, status, payload, result, error, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+	_, err := s.db.Exec(q, task.ID, task.Type, task.Status, task.Payload, task.Result, task.Error,
+		task.CreatedAt.Format(time.RFC3339Nano), task.UpdatedAt.Format(time.RFC3339Nano))
+	if err != nil {
+		return fmt.Errorf("insert task %s: %w", task.ID, err)
+	}
+	s.log.Info("task inserted", "id", task.ID, "type", task.Type, "status", task.Status)
+	return nil
+}
+
+// Get loads a task by ID, returning ErrTaskNotFound when absent.
+func (s *Store) Get(id string) (*Task, error) {
+	const q = `SELECT id, type, status, payload, result, error, created_at, updated_at
+               FROM tasks WHERE id = ?`
+	task := &Task{}
+	var result, errMsg sql.NullString
+	var createdAt, updatedAt string
+	if err := s.db.QueryRow(q, id).Scan(&task.ID, &task.Type, &task.Status, &task.Payload,
+		&result, &errMsg, &createdAt, &updatedAt); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrTaskNotFound
+		}
+		return nil, fmt.Errorf("query task %s: %w", id, err)
+	}
+	if result.Valid {
+		task.Result = []byte(result.String)
+	}
+	if errMsg.Valid {
+		task.Error = errMsg.String
+	}
+	var err error
+	task.CreatedAt, err = time.Parse(time.RFC3339Nano, createdAt)
+	if err != nil {
+		return nil, fmt.Errorf("parse created_at for task %s: %w", id, err)
+	}
+	task.UpdatedAt, err = time.Parse(time.RFC3339Nano, updatedAt)
+	if err != nil {
+		return nil, fmt.Errorf("parse updated_at for task %s: %w", id, err)
+	}
+	return task, nil
+}
+
+// Update persists changes to an existing task.
+func (s *Store) Update(task *Task) error {
+	_, err := s.Get(task.ID)
+	if err != nil {
+		return err
+	}
+
+	const q = `UPDATE tasks SET type = ?, status = ?, payload = ?, result = ?, error = ?,
+               updated_at = ? WHERE id = ?`
+	_, err = s.db.Exec(q, task.Type, task.Status, task.Payload, task.Result, task.Error,
+		task.UpdatedAt.Format(time.RFC3339Nano), task.ID)
+	if err != nil {
+		return fmt.Errorf("update task %s: %w", task.ID, err)
+	}
+	s.log.Info("task updated", "id", task.ID, "status", task.Status)
+	return nil
+}
+
+// List returns all tasks, optionally filtered by status.
+func (s *Store) List(status TaskStatus) ([]*Task, error) {
+	var rows *sql.Rows
+	var err error
+	if status == "" {
+		rows, err = s.db.Query(`SELECT id, type, status, payload, result, error, created_at, updated_at
+		                        FROM tasks ORDER BY created_at`)
+	} else {
+		rows, err = s.db.Query(`SELECT id, type, status, payload, result, error, created_at, updated_at
+		                        FROM tasks WHERE status = ? ORDER BY created_at`, status)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("query tasks: %w", err)
+	}
+	defer rows.Close()
+
+	var tasks []*Task
+	for rows.Next() {
+		t := &Task{}
+		var result, errMsg sql.NullString
+		var createdAt, updatedAt string
+		if err := rows.Scan(&t.ID, &t.Type, &t.Status, &t.Payload, &result, &errMsg, &createdAt, &updatedAt); err != nil {
+			return nil, fmt.Errorf("scan task: %w", err)
+		}
+		if result.Valid {
+			t.Result = []byte(result.String)
+		}
+		if errMsg.Valid {
+			t.Error = errMsg.String
+		}
+		if t.CreatedAt, err = time.Parse(time.RFC3339Nano, createdAt); err != nil {
+			return nil, fmt.Errorf("parse created_at: %w", err)
+		}
+		if t.UpdatedAt, err = time.Parse(time.RFC3339Nano, updatedAt); err != nil {
+			return nil, fmt.Errorf("parse updated_at: %w", err)
+		}
+		tasks = append(tasks, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate tasks: %w", err)
+	}
+	return tasks, nil
+}
+
+// Delete removes a task by ID.
+func (s *Store) Delete(id string) error {
+	const q = `DELETE FROM tasks WHERE id = ?`
+	res, err := s.db.Exec(q, id)
+	if err != nil {
+		return fmt.Errorf("delete task %s: %w", id, err)
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrTaskNotFound
+	}
+	s.log.Info("task deleted", "id", id)
+	return nil
+}
