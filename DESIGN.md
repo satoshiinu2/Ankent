@@ -119,7 +119,22 @@ tested (see AGENTS.md section 6 and the Reliability Requirements).
 - `Runtime` guards its agent registry with a `sync.RWMutex`.
 - The SQLite store uses WAL mode for concurrent readers and serialized writers.
 
-## 9. Completion Criteria (Core Runtime Milestone)
+## 9. Memory System
+
+The Memory System stores Markdown knowledge and experience as versioned files
+on the filesystem (AGENTS.md section 5). Each record is a `.md` file alongside
+a `.version` sidecar holding a monotonic version number.
+
+- **Atomic writes**: content is written to a temp file in the same directory,
+  then renamed into place, so a crash never leaves a torn record.
+- **File-level write locking**: each record id has its own `sync.RWMutex`; reads
+  take a read lock, writes take a write lock, allowing concurrent readers and
+  serialized writers per file.
+- **Version tracking**: every `Write` bumps the record's version, providing
+  change history and rollback points.
+- **Operations**: `Read`, `Write`, `Delete`, `List`.
+
+## 10. Completion Criteria (Core Runtime Milestone)
 
 1. A Coordinator creates a task. (`Coordinator.CreateTask`)
 2. The task is persisted in SQLite. (`Store.Insert`)
@@ -127,10 +142,9 @@ tested (see AGENTS.md section 6 and the Reliability Requirements).
 4. The result is persisted. (`Store.Update`)
 5. The system recovers task state after restarting. (reopen store on same DB)
 
-## 10. Future Work
+## 11. Future Work
 
 - NVIDIA NIM integration (LLM-backed reasoning and executor).
-- Memory system (Markdown storage, locking, revisions).
 - Autonomous loop (discover, plan, schedule, execute, evaluate).
 - Sandbox isolation backends.
 - Multi-agent: Coordinator, Core Agents, Specialist Agents.
