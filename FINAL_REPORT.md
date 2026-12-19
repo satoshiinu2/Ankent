@@ -21,7 +21,8 @@
 | 8 | Action Executor + Sandbox (isolated execution) | 📝 Designed |
 | 9 | Artifact Management (versioned artifact storage) | 📝 Designed |
 | 10 | Enhanced Evaluation (plan-vs-actual verification, replanning) | 📝 Designed |
-| 11 | Integration: conversation → work → artifacts → verification | 📝 Designed |
+| 11 | Project Management + Work Continuity | 📝 Designed |
+| 12 | Integration: conversation → project context → work → artifacts → verification | 📝 Designed |
 
 ---
 
@@ -135,6 +136,7 @@
 | `internal/action` | Action Executor (tool execution, async/cancel/timeout, permission gating) |
 | `internal/sandbox` | Sandbox (isolated execution, file/process/network limits, resource control) |
 | `internal/artifact` | Artifact Management (versioned storage, project association, generation history) |
+| `internal/project` | Project Management (project state, Project Context Builder, workspace permissions, work continuity) |
 
 ---
 
@@ -164,7 +166,7 @@ Additional checks:
 
 ## 4. Known bugs and limitations
 
-- **Phases 7-11 are designed but not implemented** (Tool Registry, Planner, Action Executor, Sandbox, Artifact Management, enhanced Evaluation). No code exists yet for work/artifact generation.
+- **Phases 7-12 are designed but not implemented** (Tool Registry, Planner, Action Executor, Sandbox, Artifact Management, enhanced Evaluation, Project Management, Integration). No code exists yet for work/artifact generation or project management.
 - **NVIDIA NIM is the only LLM provider**; no echo/mock provider for offline testing.
 - **Sandbox execution is not treated as secure.** No isolation backend (process/container/VM) is implemented yet.
 - **Task IDs** use `time.Now().UnixNano()`; theoretically collision-prone under extreme same-nanosecond creation.
@@ -175,9 +177,104 @@ Additional checks:
 ## 5. Incomplete tasks
 
 - Tests for new packages (llm, cognitive, cognition, identity, session, motivation, evaluation)
-- Phases 7-11 implementation: Tool Registry, Planner, Action Executor, Sandbox, Artifact Management, enhanced Evaluation
+- Phases 7-12 implementation: Tool Registry, Planner, Action Executor, Sandbox, Artifact Management, enhanced Evaluation, Project Management, Integration
 - Sandbox isolation backend (Reliability)
 - Broader integration and reliability testing: concurrent task execution, agent crash recovery, corrupted-state handling
+
+---
+
+## 8. Project Management (designed, not implemented)
+
+### Data model
+
+| Field | Description |
+|-------|-------------|
+| id | Project identifier |
+| name | Human-readable project name |
+| workspace_path | Filesystem path to the project workspace |
+| language | Programming language |
+| framework | Framework (e.g., pygame, fastapi) |
+| file_structure | JSON describing key files and directories |
+| build_command / test_command / run_command | Optional lifecycle commands |
+| git_status | Last known git status summary |
+| last_work_at | Timestamp of last work session |
+| status | active / archived / paused |
+
+### Project Context Builder
+
+When a new request is received, the Project Context Builder:
+1. Examines the request text and current workspace
+2. Identifies related projects by matching keywords, workspace paths, or project names
+3. Loads full project state (files, git status, build config, last work)
+4. Creates a new project if no related project exists but work is implied
+5. Passes verified Project Context to Cognitive Core (not inferred from conversation alone)
+
+### Artifact association
+
+Each Artifact carries a `project_id`, maintaining association across sessions. Artifact versions are tracked separately so users can inspect generation history per project.
+
+---
+
+## 9. Workspace Permissions (designed, not implemented)
+
+Three zones distinguish operations:
+
+| Zone | Description | Approval Required |
+|------|-------------|-------------------|
+| Project Workspace | Within the project's declared workspace_path | No (normal dev: read, write, edit) |
+| Project-External | Outside project workspace but within user's home | Yes (explicit per-operation) |
+| Destructive | File deletion, system changes, network writes, process termination | Yes (always) |
+
+Normal development within a project workspace proceeds without per-operation approval. Project-external and destructive operations require explicit user approval via CLI before each operation.
+
+---
+
+## 10. Work Continuity (designed, not implemented)
+
+Work continues across multiple sessions:
+
+1. **State Persistence** — Plan status, PlanStep statuses, ToolCall statuses, Artifact versions, Project state are all persisted in SQLite
+2. **State Verification on Resume** — Before resuming, Project Context Builder verifies workspace existence, key file presence, git status match, and PlanStep validity against actual filesystem state
+3. **Resumption** — Cognitive Core reviews verified state and continues from the last completed PlanStep
+4. **Interruption** — Work can be interrupted at safe points between PlanSteps; state is saved before interruption
+5. **CLI Control** — Users can explicitly pause/resume work via CLI commands
+
+---
+
+## 11. Test Plan for Phase 1-6 packages
+
+### Test status by package
+
+| Phase | Package | Status | Unit Tests | Test Adequacy |
+|-------|---------|--------|------------|---------------|
+| 1 | `internal/llm` | Implemented | ❌ None | **Not tested** — interface only |
+| 1 | `internal/nim` | Implemented | ✅ 13 tests | Unit tested; no integration with Cognitive Core |
+| 1 | `internal/config` | Implemented | ✅ 1 test | Unit tested |
+| 2 | `internal/identity` | Implemented | ❌ None | **Not tested** |
+| 3 | `internal/session` | Implemented | ❌ None | **Not tested** |
+| 3 | `internal/memory` | Implemented | ✅ 4 tests | Unit tested |
+| 4 | `internal/motivation` | Implemented | ❌ None | **Not tested** |
+| 4 | `internal/loop` | Implemented | ✅ 3 tests | Unit tested |
+| 5 | `internal/evaluation` | Implemented | ❌ None | **Not tested** |
+| 6 | `internal/cognitive` | Implemented | ❌ None | **Not tested** |
+| 6 | `cmd/ankent` | Implemented | ❌ None | **Not tested** |
+| — | `internal/runtime` | Implemented | ✅ 21 tests | Unit tested |
+
+**Total: 42 tests pass** (`go test ./...`), but none of the new packages (llm, identity, session, cognition, motivation, evaluation, cognitive) have unit tests, and no integration tests exist between components.
+
+### "Implemented" vs "Thoroughly tested"
+
+All Phase 1-6 code compiles and existing tests pass, but **implemented does not mean thoroughly tested**. The new packages lack:
+- Unit tests for core logic (identity parsing, session context building, intent classification, goal creation, evaluation triggers, cognitive orchestration)
+- CLI integration tests (REPL commands, session persistence, error reporting)
+- Integration tests between components (Cognitive Core + Session + Identity + Evaluation)
+
+### Test plan for Phases 7-12
+
+When implementing Phases 7-12, each package should include:
+- Unit tests for core logic (tool matching, plan decomposition, sandbox permission checks, project context building)
+- Integration tests with Cognitive Core and SQLite persistence
+- CLI command tests for new `/project` and related commands
 
 ---
 
@@ -188,10 +285,11 @@ Additional checks:
 3. **Implement Phase 8 (Action Executor + Sandbox):** tool execution with async/cancel/timeout, isolated sandbox environment
 4. **Implement Phase 9 (Artifact Management):** versioned artifact storage, project-artifact association, generation history
 5. **Implement Phase 10 (Enhanced Evaluation):** plan-vs-actual verification, build/test result checking, automatic replanning on failure
-6. **Implement Phase 11 (Integration):** connect conversation → work → artifacts → verification flow in Cognitive Core
-7. **Sandbox backend (Reliability):** Implement and test one isolation backend before treating sandboxed execution as secure
-8. **Reliability testing:** concurrent task execution, agent crash recovery, corrupted-state handling
-9. **Mock LLM provider:** for offline testing without NVIDIA API key
+6. **Implement Phase 11 (Project Management):** project state, Project Context Builder, workspace permissions, work continuity
+7. **Implement Phase 12 (Integration):** connect conversation → project context → work → artifacts → verification flow in Cognitive Core
+8. **Sandbox backend (Reliability):** Implement and test one isolation backend before treating sandboxed execution as secure
+9. **Reliability testing:** concurrent task execution, agent crash recovery, corrupted-state handling
+10. **Mock LLM provider:** for offline testing without NVIDIA API key
 
 ---
 

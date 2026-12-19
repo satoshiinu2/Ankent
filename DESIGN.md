@@ -25,6 +25,11 @@ Ankent goes beyond answering: when a user request requires actual work
 decomposes the request into a plan, executes it through isolated tools, manages
 the resulting artifacts, and verifies the outcome before reporting back.
 
+Ankent maintains long-term projects across multiple sessions. When a user
+returns to a previous project (e.g., "pygameで2D化して" for a Python RPG
+created earlier), Ankent understands the project's current state and extends it
+rather than starting from scratch.
+
 ## 2. Architecture Principles
 
 Responsibilities are conceptually separate:
@@ -50,6 +55,10 @@ environment. Tool Registry, Sandbox, and Action Executor are swappable
 abstractions so Ankent can work with different capabilities without core
 changes.
 
+The cognitive system is not coupled directly to a specific workspace or project
+layout. Project Management is an abstraction so Ankent can work with different
+project structures and workspace locations.
+
 ## 3. Components
 
 | Component | Package | Responsibility |
@@ -71,6 +80,7 @@ changes.
 | **Action Executor** | `internal/action` | Executes tools from Tool Registry; async, cancel, timeout support; returns results to Cognitive Core |
 | **Sandbox** | `internal/sandbox` | Isolated environment for code generation/execution; file, process, network permission control; resource limits |
 | **Artifact Management** | `internal/artifact` | Manages generated code/docs/images; project-artifact association; versioning and generation history |
+| **Project Management** | `internal/project` | Manages long-term projects across sessions; workspace context; project state; Project Context Builder |
 
 ## 4. Data Flow
 
@@ -88,7 +98,8 @@ Session Manager (context window building)
     ├─ Session summary (long-term memory)
     ├─ Identity (from identity.md)
     ├─ Active goals (from goals table)
-    └─ Long-term memory excerpts
+    ├─ Long-term memory excerpts
+    └─ Project Context (if project identified via Project Context Builder)
     │
     ▼
 Cognitive Core
@@ -117,7 +128,7 @@ Session Manager (messages persisted to SQLite)
 ### 4.2 Work/Artifact Generation Flow (user input requires actual work)
 
 ```
-User input (e.g., "Create a Python RPG")
+User input (e.g., "Create a Python RPG" or "pygameで2D化して")
     │
     ▼
 CLI (REPL)
@@ -126,10 +137,17 @@ CLI (REPL)
 Session Manager (context window building)
     │
     ▼
-Cognitive Core (work mode)
+Project Context Builder (internal/project)
+    ├─ Identify related project from request + workspace scan
+    ├─ Load project state (files, git status, build config, last work)
+    ├─ If no project exists: create new project
+    └─ Pass Project Context to Cognitive Core
     │
-    ├─ Cognition Engine: interpret request, determine work is needed
+    ▼
+Cognitive Core (work mode)
+    ├─ Cognition Engine: interpret request with project context
     ├─ Planner: decompose into Plan with PlanSteps (spec → code → test → run)
+    │   └─ Associate Plan with Project
     │
     ▼
 Tool Registry (LLM discovers available tools)
@@ -137,20 +155,26 @@ Tool Registry (LLM discovers available tools)
     ▼ (for each PlanStep, in dependency order)
 Action Executor
     ├─ Select tool from Tool Registry
-    ├─ Request permission from Runtime (destructive ops need approval)
+    ├─ Check Workspace Permissions (project workspace vs external/destructive)
+    ├─ Request permission from Runtime if needed
     ├─ Sandbox: execute in isolated environment (file/process/network limits)
     │
     ▼
 Artifact Management
-    ├─ Store generated files as Artifacts with versions
-    ├─ Associate artifacts with PlanStep and Session
+    ├─ Store generated files as Artifacts with project_id
+    ├─ Associate artifacts with PlanStep, Session, and Project
     │
     ▼
 Evaluation Engine (plan vs actual verification)
     ├─ Compare Plan with ExecutionResult
     ├─ Verify build/test results
     ├─ If failed: cause analysis → Planner replans → re-execute
-    ├─ If success: record as Experience
+    ├─ If success: record as Experience; update Project state
+    │
+    ▼
+Project Management (update project state)
+    ├─ Update file structure, git status, last work timestamp
+    ├─ Mark completed PlanSteps
     │
     ▼
 CLI (report artifacts and execution results to user)
@@ -159,7 +183,30 @@ CLI (report artifacts and execution results to user)
 Session Manager (messages and artifacts persisted to SQLite)
 ```
 
-### 4.3 Autonomous Activity Flow (existing, preserved)
+### 4.3 Work Continuity Flow (resuming work across sessions)
+
+```
+User returns to previous project (e.g., "続きをやって")
+    │
+    ▼
+Project Context Builder
+    ├─ Load project by ID or name
+    ├─ Verify current workspace state (files exist, git status matches)
+    ├─ Load active Plan and pending PlanSteps
+    ├─ Load related Artifacts and their versions
+    └─ Pass verified Project Context to Cognitive Core
+    │
+    ▼
+Cognitive Core (resume mode)
+    ├─ Review persisted state: Plan status, PlanStep statuses, ToolCall statuses
+    ├─ Confirm workspace state matches expectations
+    ├─ Resume from last completed PlanStep
+    │
+    ▼
+(continues with Work/Artifact Generation Flow from step 4.2)
+```
+
+### 4.4 Autonomous Activity Flow (existing, preserved)
 
 ```
 Timer / goal change / issue detection / internal state change
@@ -222,8 +269,37 @@ Default composition (priority order):
 3. Recent turns: 8 raw turns (configurable, token-limited)
 4. Session summary
 5. Long-term memory excerpts
+6. Project Context (if a project is identified)
 
-### 5.4 Tool
+### 5.4 Project
+
+| Field | Description |
+|-------|-------------|
+| id | Project identifier |
+| name | Human-readable project name (e.g., "python-rpg") |
+| workspace_path | Filesystem path to the project workspace |
+| language | Programming language (e.g., "Python") |
+| framework | Framework (e.g., "pygame", "fastapi") |
+| file_structure | JSON describing key files and directories |
+| build_command | Command to build the project (optional) |
+| test_command | Command to run tests (optional) |
+| run_command | Command to run the project (optional) |
+| git_status | Last known git status summary |
+| last_work_at | Timestamp of last work session |
+| status | active / archived / paused |
+
+### 5.5 Project Context (runtime object)
+
+| Field | Description |
+|-------|-------------|
+| project | Project model (full details) |
+| current_files | List of files currently in workspace with hashes |
+| recent_changes | Recent file modifications from git or file watcher |
+| active_plans | Plans associated with this project (active/paused) |
+| related_artifacts | Artifacts produced for this project |
+| workspace_permissions | Permissions granted for this workspace |
+
+### 5.6 Tool
 
 | Field | Description |
 |-------|-------------|
@@ -236,13 +312,14 @@ Default composition (priority order):
 | sandbox_required | Whether execution must run inside Sandbox |
 | destructive | Whether the tool can cause irreversible changes |
 
-### 5.5 ToolCall
+### 5.7 ToolCall
 
 | Field | Description |
 |-------|-------------|
 | id | Tool call identifier |
 | tool_id | Reference to Tool |
 | plan_step_id | Reference to PlanStep (if part of a plan) |
+| project_id | Reference to Project (if associated with a project) |
 | parameters | Tool input parameters (JSON) |
 | status | pending / running / completed / failed / cancelled |
 | result | Tool output (JSON) |
@@ -250,25 +327,27 @@ Default composition (priority order):
 | started_at | Timestamp |
 | completed_at | Timestamp |
 
-### 5.6 Plan
+### 5.8 Plan
 
 | Field | Description |
 |-------|-------------|
 | id | Plan identifier |
-| session_id | Reference to Session |
+| project_id | Reference to Project |
+| session_id | Reference to Session (where plan was created) |
 | description | What the plan aims to achieve |
 | status | active / completed / abandoned / paused |
 | priority | Execution priority |
 | created_at | Timestamp |
 | updated_at | Timestamp |
 
-### 5.7 PlanStep
+### 5.9 PlanStep
 
 | Field | Description |
 |-------|-------------|
 | id | Step identifier |
 | plan_id | Reference to Plan |
 | tool_id | Reference to Tool (or null for reasoning steps) |
+| project_id | Reference to Project (denormalized for easy lookup) |
 | description | What this step does |
 | depends_on | List of PlanStep IDs this step depends on |
 | status | pending / running / completed / failed / cancelled |
@@ -278,21 +357,22 @@ Default composition (priority order):
 | started_at | Timestamp |
 | completed_at | Timestamp |
 
-### 5.8 Artifact
+### 5.10 Artifact
 
 | Field | Description |
 |-------|-------------|
 | id | Artifact identifier |
-| session_id | Reference to Session |
+| project_id | Reference to Project (maintains association across sessions) |
+| session_id | Reference to Session (where artifact was created) |
 | plan_step_id | Reference to PlanStep (optional) |
 | name | Artifact name (e.g., "main.py", "README.md") |
 | type | Artifact type (code, document, image, binary) |
-| path | Storage path |
+| path | Storage path (relative to project workspace) |
 | content_hash | Hash for integrity/versioning |
 | version | Version number |
 | created_at | Timestamp |
 
-### 5.9 ArtifactVersion
+### 5.11 ArtifactVersion
 
 | Field | Description |
 |-------|-------------|
@@ -303,30 +383,43 @@ Default composition (priority order):
 | created_at | Timestamp |
 | change_reason | Why this version was created |
 
-### 5.10 SandboxSession
+### 5.12 SandboxSession
 
 | Field | Description |
 |-------|-------------|
 | id | Sandbox session identifier |
+| project_id | Reference to Project (optional) |
 | status | active / terminated |
 | permissions | Granted permissions (file_read, file_write, process_exec, network) |
 | resource_limits | CPU, memory, execution time limits |
 | started_at | Timestamp |
 | ended_at | Timestamp |
 
-### 5.11 ExecutionResult
+### 5.13 ExecutionResult
 
 | Field | Description |
 |-------|-------------|
 | id | Result identifier |
 | tool_call_id | Reference to ToolCall |
+| project_id | Reference to Project (optional) |
 | status | success / failure / partial |
 | output | Standard output |
 | error | Standard error or exception |
 | verification_passed | Whether Evaluation confirmed success |
 | created_at | Timestamp |
 
-### 5.12 Other Models (existing)
+### 5.14 WorkspacePermission
+
+| Field | Description |
+|-------|-------------|
+| id | Permission entry identifier |
+| project_id | Reference to Project |
+| path_pattern | Path pattern this permission applies to |
+| allowed_operations | List of allowed operations (read, write, execute, delete) |
+| requires_approval | Whether each operation requires explicit approval |
+| created_at | Timestamp |
+
+### 5.15 Other Models (existing)
 
 - **Message**: role, content, timestamp, metadata (JSON)
 - **Goal**: description, status, priority, source (curiosity/issue/user_request)
@@ -341,18 +434,28 @@ Default composition (priority order):
 
 Cognitive Core determines whether a user input requires:
 - **Conversation only**: Answer directly via Cognition Engine + LLM Provider
-- **Actual work**: Trigger Planner → Action Executor → Sandbox → Artifact Management → Evaluation flow
+- **Actual work**: Trigger Project Context → Planner → Action Executor → Sandbox → Artifact Management → Evaluation flow
 
 This distinction is made by Cognition Engine analyzing the request intent (e.g., "create", "build", "implement", "run", "write code" indicates work; "what is", "explain", "hello" indicates conversation).
 
-### 6.2 Identity Change Approval
+### 6.2 Project Context
+
+When a new request is received:
+1. **Project Context Builder** examines the request text and current workspace
+2. It identifies related projects by matching keywords, workspace paths, or project names
+3. If a related project exists, its full context (files, git status, build config, last work) is loaded
+4. If no project exists but work is implied, a new project is created
+5. The Project Context is passed to Cognitive Core along with the conversation context
+6. Project state is verified against actual filesystem state before work begins (not inferred from conversation alone)
+
+### 6.3 Identity Change Approval
 
 - Core values, principles, important self-awareness: user approval required
 - Interests, experience, learning: AI autonomous update (auto-approved)
 - Temporary goals, preferences: AI autonomous update
 - All changes logged with approval status; pending changes await user approval
 
-### 6.3 Session Context
+### 6.4 Session Context
 
 - Default: latest 8 turns (raw)
 - Token limit AND turn count limit (both enforced)
@@ -360,12 +463,12 @@ This distinction is made by Cognition Engine analyzing the request intent (e.g.,
 - Old conversations summarized/compressed when exceeding context length
 - Original conversation text persisted in SQLite (not summary-only)
 
-### 6.4 Session Title
+### 6.5 Session Title
 
 - Auto-generated by default (as a byproduct of inference, not extra API call)
 - User can manually change via `/session` command
 
-### 6.5 Autonomous Activity Notification
+### 6.6 Autonomous Activity Notification
 
 At next startup, show:
 - Unread count
@@ -375,7 +478,7 @@ At next startup, show:
 
 Details available via `/activity` command. Not all logs shown at startup.
 
-### 6.6 Evaluation Threshold
+### 6.7 Evaluation Threshold
 
 Evaluation is conditionally triggered, not for every turn:
 
@@ -396,18 +499,26 @@ Evaluation is conditionally triggered, not for every turn:
 **Method:** Rule-based triggers + LLM evaluation combined. No simple negative-word
 string matching for determining evaluation targets.
 
-### 6.7 Tool Execution and Permissions
+### 6.8 Workspace Permissions
 
-- LLM can discover and request tools from Tool Registry
-- Execution permissions are managed by Task Runtime, not by Cognitive Core directly
-- Destructive operations (file deletion, system changes, network writes) require explicit user approval before execution
-- Non-destructive read operations may proceed without approval
-- Each ToolCall records its permissions and approval status
+Workspace permissions distinguish between three zones:
 
-### 6.8 Destructive Operations Approval
+| Zone | Description | Approval Required |
+|------|-------------|-------------------|
+| **Project Workspace** | Within the project's declared workspace_path | No (for normal dev: read, write, edit) |
+| **Project-External** | Outside project workspace but within user's home | Yes (explicit approval per operation) |
+| **Destructive** | File deletion, system changes, network writes, process termination | Yes (always) |
+
+- Normal development within a project workspace (file creation, editing, building, testing) proceeds without per-operation approval
+- Project-external changes require explicit user approval before each operation
+- Destructive operations always require explicit user approval regardless of zone
+- Each ToolCall records its path, operation, zone, and approval status
+- Users can review and adjust workspace permissions via CLI
+
+### 6.9 Destructive Operations Approval
 
 Operations classified as destructive:
-- File deletion or overwriting existing files
+- File deletion or overwriting existing files outside project workspace
 - Process termination
 - Network writes to external endpoints
 - System configuration changes
@@ -415,10 +526,10 @@ Operations classified as destructive:
 For destructive operations:
 1. Action Executor pauses and requests user approval via CLI
 2. User can approve, reject, or modify the operation
-3. Approval/rejection is recorded in identity_change_log or tool_call audit
+3. Approval/rejection is recorded in tool_call audit
 4. Without approval, the PlanStep remains pending
 
-### 6.9 Budget Exceeded Behavior
+### 6.10 Budget Exceeded Behavior
 
 - LLM-requiring autonomous activities stop
 - Ankent itself does NOT exit; maintains:
@@ -431,14 +542,21 @@ For destructive operations:
 - Can resume when budget recovers
 - No automatic provider switching or limit ignoring when over budget
 
-### 6.10 Interruption and Resumption
+### 6.11 Work Continuity
 
-- Work can be interrupted at safe points (between PlanSteps, or within long-running tool execution)
-- Interrupted state is persisted: Plan status, PlanStep statuses, ToolCall statuses, Artifact versions
-- On resumption, Cognitive Core reviews persisted state and continues from the last safe point
-- User can explicitly pause/resume work via CLI commands
+Work can continue across multiple sessions:
 
-### 6.11 Result Recording
+1. **State Persistence**: Plan status, PlanStep statuses, ToolCall statuses, Artifact versions, Project state are all persisted in SQLite
+2. **State Verification on Resume**: Before resuming, Project Context Builder verifies:
+   - Project workspace still exists at workspace_path
+   - Key files from file_structure still exist
+   - Git status matches expectations (or notes changes)
+   - Active PlanSteps are still valid
+3. **Resumption**: Cognitive Core reviews verified state and continues from the last completed PlanStep
+4. **Interruption**: Work can be interrupted at safe points (between PlanSteps); state is saved before interruption
+5. **CLI Control**: Users can explicitly pause/resume work via CLI commands
+
+### 6.12 Result Recording
 
 - Not only artifacts but also execution results and verification results are recorded
 - ExecutionResult captures stdout, stderr, exit codes, verification status
@@ -457,6 +575,7 @@ set in the environment take precedence over values in `.env`.
 | `ANKENT_IDENTITY_FILE` | Identity Markdown file path | `./identity.md` |
 | `ANKENT_SESSION_ID` | Resume specific session | (none) |
 | `ANKENT_SESSION_TITLE` | Title for new session | (auto-generated) |
+| `ANKENT_PROJECT_DIR` | Default project workspace directory | `./projects` |
 | `ANKENT_SANDBOX_DIR` | Sandbox working directory | `./sandbox` |
 | `ANKENT_ARTIFACT_DIR` | Artifact storage directory | `./artifacts` |
 | `NVIDIA_API_KEY` | NVIDIA NIM API key (required) | (none) |
@@ -497,13 +616,15 @@ New store tables added in separate files:
 
 New store tables for work/artifact generation:
 - `tools.go` — Tool registry
-- `tool_calls.go` — Tool call records
-- `plans.go` — Plan definitions
-- `plan_steps.go` — Plan steps with dependencies
-- `artifacts.go` — Artifact definitions
+- `tool_calls.go` — Tool call records (includes project_id)
+- `plans.go` — Plan definitions (includes project_id)
+- `plan_steps.go` — Plan steps with dependencies (includes project_id)
+- `artifacts.go` — Artifact definitions (includes project_id)
 - `artifact_versions.go` — Artifact version history
-- `sandbox_sessions.go` — Sandbox session records
-- `execution_results.go` — Execution results
+- `sandbox_sessions.go` — Sandbox session records (includes project_id)
+- `execution_results.go` — Execution results (includes project_id)
+- `projects.go` — Project definitions (NEW)
+- `workspace_permissions.go` — Workspace permission entries (NEW)
 
 ## 9. CLI Requirements
 
@@ -517,32 +638,77 @@ Running `ankent` starts an interactive session. The CLI supports:
 - Work interruption and resumption
 - Artifact listing and inspection
 - Tool approval for destructive operations
+- Project listing and workspace management
 
 The default execution does NOT run a one-shot demo and immediately exit.
 
-Special commands: `/exit`, `/help`, `/session`, `/sessions`, `/goal`, `/identity`, `/budget`, `/activity`, `/plan`, `/artifact`, `/tool`
+Special commands: `/exit`, `/help`, `/session`, `/sessions`, `/goal`, `/identity`, `/budget`, `/activity`, `/plan`, `/artifact`, `/tool`, `/project`
 
 ## 10. Implementation Phases
 
-| Phase | Focus |
-|-------|-------|
-| Phase 0 | Design confirmation (this document) — current |
+| Phase | Focus | Status |
+|-------|-------|--------|
+| Phase 0 | Design confirmation (this document) — current | — |
 | Phase 1 | LLM provider abstraction + NIM adaptation + interactive CLI | ✅ Complete |
 | Phase 2 | Identity / Personality | ✅ Complete |
 | Phase 3 | Memory Layer extension (sessions, messages, goals) | ✅ Complete |
 | Phase 4 | Motivation / Autonomous activity / Budget | ✅ Complete |
 | Phase 5 | Evaluation / Introspection | ✅ Complete |
 | Phase 6 | Integration and CLI completion | ✅ Complete |
-| Phase 7 | Tool Registry + Planner (work decomposition) |
-| Phase 8 | Action Executor + Sandbox (isolated execution) |
-| Phase 9 | Artifact Management (versioned artifact storage) |
-| Phase 10 | Enhanced Evaluation (plan-vs-actual verification, replanning) |
-| Phase 11 | Integration: conversation → work → artifacts → verification |
+| Phase 7 | Tool Registry + Planner (work decomposition) | 📝 Designed |
+| Phase 8 | Action Executor + Sandbox (isolated execution) | 📝 Designed |
+| Phase 9 | Artifact Management (versioned artifact storage) | 📝 Designed |
+| Phase 10 | Enhanced Evaluation (plan-vs-actual verification, replanning) | 📝 Designed |
+| Phase 11 | Project Management + Work Continuity | 📝 Designed |
+| Phase 12 | Integration: conversation → project context → work → artifacts → verification | 📝 Designed |
 
-Phases 1-6 are implemented. Phases 7-11 are designed in this document and await
-implementation.
+Phases 1-6 are implemented. Phases 7-12 are designed in this document and await implementation.
 
-## 11. Future Work
+## 11. Test Plan
+
+### 11.1 Test Status by Package
+
+| Phase | Package | Status | Unit Tests | Integration Tests | Test Adequacy |
+|-------|---------|--------|------------|-------------------|---------------|
+| 1 | `internal/llm` | Implemented | ❌ None | ❌ None | **Not tested** — interface only |
+| 1 | `internal/nim` | Implemented | ✅ 13 tests | ❌ None | Unit tested; no integration with Cognitive Core |
+| 1 | `internal/config` | Implemented | ✅ 1 test | ❌ None | Unit tested |
+| 2 | `internal/identity` | Implemented | ❌ None | ❌ None | **Not tested** |
+| 3 | `internal/session` | Implemented | ❌ None | ❌ None | **Not tested** |
+| 3 | `internal/memory` | Implemented (existing) | ✅ 4 tests | ❌ None | Unit tested |
+| 4 | `internal/motivation` | Implemented | ❌ None | ❌ None | **Not tested** |
+| 4 | `internal/loop` | Implemented (existing) | ✅ 3 tests | ❌ None | Unit tested |
+| 5 | `internal/evaluation` | Implemented | ❌ None | ❌ None | **Not tested** |
+| 6 | `internal/cognitive` | Implemented | ❌ None | ❌ None | **Not tested** |
+| 6 | `cmd/ankent` | Implemented | ❌ None | ❌ None | **Not tested** |
+| — | `internal/runtime` | Implemented (existing) | ✅ 21 tests | ❌ None | Unit tested |
+
+### 11.2 "Implemented" vs "Thoroughly Tested"
+
+**Implemented but minimally tested** (Phases 1-6):
+- The code compiles and existing tests pass (42 tests total)
+- However, none of the new packages (llm, identity, session, cognition, motivation, evaluation, cognitive) have unit tests
+- No integration tests exist between components
+- CLI behavior (REPL loop, command handling, error reporting) is untested
+
+**Test gaps to address before Phase 7:**
+1. Unit tests for `internal/identity` — identity loading, parsing, change approval flow
+2. Unit tests for `internal/session` — session CRUD, context window building
+3. Unit tests for `internal/cognition` — intent classification, response generation
+4. Unit tests for `internal/motivation` — goal creation, autonomy trigger detection
+5. Unit tests for `internal/evaluation` — conditional evaluation triggers, scoring
+6. Unit tests for `internal/cognitive` — conversation vs work decision, orchestration
+7. Integration tests for Cognitive Core + Session + Identity + Evaluation
+8. CLI integration tests (REPL commands, session persistence)
+
+### 11.3 Test Plan for Phases 7-12
+
+When implementing Phases 7-12, each package should include:
+- Unit tests for core logic (tool matching, plan decomposition, sandbox permission checks)
+- Integration tests with Cognitive Core and SQLite persistence
+- CLI command tests for new `/project` and related commands
+
+## 12. Future Work
 
 - Sandbox isolation backends (process/container/VM) for secure execution
 - More sophisticated context summarization
