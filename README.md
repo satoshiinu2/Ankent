@@ -35,6 +35,11 @@ itself.
 | 4 | Motivation / Autonomous activity / Budget | ✅ Complete |
 | 5 | Evaluation / Introspection | ✅ Complete |
 | 6 | Integration and CLI completion | ✅ Complete |
+| 7 | Tool Registry + Planner (work decomposition) | 📝 Designed |
+| 8 | Action Executor + Sandbox (isolated execution) | 📝 Designed |
+| 9 | Artifact Management (versioned artifact storage) | 📝 Designed |
+| 10 | Enhanced Evaluation (plan-vs-actual verification, replanning) | 📝 Designed |
+| 11 | Integration: conversation → work → artifacts → verification | 📝 Designed |
 | — | Sandbox isolation backends | ⏳ Planned |
 
 See [DESIGN.md](DESIGN.md) for architecture details and [AGENTS.md](AGENTS.md)
@@ -114,6 +119,11 @@ internal/identity/   # Identity Manager (personality, change approval)
 internal/session/    # Session Manager (context, persistence)
 internal/motivation/ # Motivation Engine (goals, autonomy triggers)
 internal/evaluation/ # Evaluation Engine (conditional evaluation)
+internal/tool/       # Tool Registry (tool definitions, permissions) — designed
+internal/planner/    # Planner (work decomposition, dependencies) — designed
+internal/action/     # Action Executor (tool execution, async/cancel/timeout) — designed
+internal/sandbox/    # Sandbox (isolated execution environment) — designed
+internal/artifact/   # Artifact Management (versioned storage) — designed
 internal/runtime/    # Task model, state machine, SQLite store, agent, coordinator
 internal/memory/     # Versioned Markdown knowledge store
 internal/loop/       # Autonomous observe→execute→evaluate loop

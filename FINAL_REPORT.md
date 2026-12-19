@@ -17,6 +17,11 @@
 | 4 | Motivation / Autonomous activity / Budget | ✅ Complete |
 | 5 | Evaluation / Introspection | ✅ Complete |
 | 6 | Integration and CLI completion | ✅ Complete |
+| 7 | Tool Registry + Planner (work decomposition) | 📝 Designed |
+| 8 | Action Executor + Sandbox (isolated execution) | 📝 Designed |
+| 9 | Artifact Management (versioned artifact storage) | 📝 Designed |
+| 10 | Enhanced Evaluation (plan-vs-actual verification, replanning) | 📝 Designed |
+| 11 | Integration: conversation → work → artifacts → verification | 📝 Designed |
 
 ---
 
@@ -121,6 +126,16 @@
 | `internal/motivation` | Motivation Engine (goals, autonomy triggers) |
 | `internal/evaluation` | Evaluation Engine (conditional evaluation) |
 
+### Designed but not yet implemented
+
+| Package | Purpose |
+|---------|---------|
+| `internal/tool` | Tool Registry (tool definitions, permissions, LLM-aware discovery) |
+| `internal/planner` | Planner (work decomposition, dependencies, execution order, replanning) |
+| `internal/action` | Action Executor (tool execution, async/cancel/timeout, permission gating) |
+| `internal/sandbox` | Sandbox (isolated execution, file/process/network limits, resource control) |
+| `internal/artifact` | Artifact Management (versioned storage, project association, generation history) |
+
 ---
 
 ## 3. Tests executed and results
@@ -149,7 +164,7 @@ Additional checks:
 
 ## 4. Known bugs and limitations
 
-- **No tests yet for new packages** (llm, cognitive, cognition, identity, session, motivation, evaluation). Test coverage should be added.
+- **Phases 7-11 are designed but not implemented** (Tool Registry, Planner, Action Executor, Sandbox, Artifact Management, enhanced Evaluation). No code exists yet for work/artifact generation.
 - **NVIDIA NIM is the only LLM provider**; no echo/mock provider for offline testing.
 - **Sandbox execution is not treated as secure.** No isolation backend (process/container/VM) is implemented yet.
 - **Task IDs** use `time.Now().UnixNano()`; theoretically collision-prone under extreme same-nanosecond creation.
@@ -160,6 +175,7 @@ Additional checks:
 ## 5. Incomplete tasks
 
 - Tests for new packages (llm, cognitive, cognition, identity, session, motivation, evaluation)
+- Phases 7-11 implementation: Tool Registry, Planner, Action Executor, Sandbox, Artifact Management, enhanced Evaluation
 - Sandbox isolation backend (Reliability)
 - Broader integration and reliability testing: concurrent task execution, agent crash recovery, corrupted-state handling
 
@@ -168,9 +184,14 @@ Additional checks:
 ## 6. Recommended next steps
 
 1. **Add tests for new packages:** unit tests for identity, session, cognition, motivation, evaluation, cognitive core
-2. **Sandbox backend (Reliability):** Implement and test one isolation backend before treating sandboxed execution as secure
-3. **Reliability testing:** concurrent task execution, agent crash recovery, corrupted-state handling
-4. **Mock LLM provider:** for offline testing without NVIDIA API key
+2. **Implement Phase 7 (Tool Registry + Planner):** tool definitions, permission model, work decomposition with dependencies
+3. **Implement Phase 8 (Action Executor + Sandbox):** tool execution with async/cancel/timeout, isolated sandbox environment
+4. **Implement Phase 9 (Artifact Management):** versioned artifact storage, project-artifact association, generation history
+5. **Implement Phase 10 (Enhanced Evaluation):** plan-vs-actual verification, build/test result checking, automatic replanning on failure
+6. **Implement Phase 11 (Integration):** connect conversation → work → artifacts → verification flow in Cognitive Core
+7. **Sandbox backend (Reliability):** Implement and test one isolation backend before treating sandboxed execution as secure
+8. **Reliability testing:** concurrent task execution, agent crash recovery, corrupted-state handling
+9. **Mock LLM provider:** for offline testing without NVIDIA API key
 
 ---
 
