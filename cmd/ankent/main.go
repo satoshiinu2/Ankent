@@ -94,7 +94,7 @@ func main() {
 	}
 	fmt.Printf("Ankent session started (id: %s)\n", sess.ID)
 	fmt.Printf("Title: %s\n", sess.Title)
-	fmt.Println("Type your message and press Enter. Commands: /exit, /help, /session, /goal, /identity, /budget, /activity, /plan")
+	fmt.Println("Type your message and press Enter. Commands: /exit, /help, /session, /goal, /identity, /budget, /activity, /plan, /execution, /cancel, /approve")
 	fmt.Println("Press Ctrl+C to exit.")
 	fmt.Println()
 
@@ -203,6 +203,10 @@ func handleCommand(input string, core *cognitive.Core, sessMgr *session.Manager,
 		fmt.Println("  /activity read <id> - Mark an activity as read")
 		fmt.Println("  /plan               - List all plans")
 		fmt.Println("  /plan <id>          - Show plan details and steps")
+		fmt.Println("  /execution          - List all executions")
+		fmt.Println("  /execution <id>     - Show execution details")
+		fmt.Println("  /cancel <id>        - Cancel a running execution")
+		fmt.Println("  /approve <id>       - Approve a pending execution")
 		return true, false, nil
 
 	case "/session":

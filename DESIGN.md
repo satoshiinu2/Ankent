@@ -637,12 +637,13 @@ Running `ankent` starts an interactive session. The CLI supports:
 - Clear error reporting (structured logging)
 - Work interruption and resumption
 - Artifact listing and inspection
-- Tool approval for destructive operations
+- Tool approval for destructive operations (`/approve`, `/execution`, `/cancel`)
+- Execution monitoring and control (`/execution`, `/cancel`, `/approve`)
 - Project listing and workspace management
 
 The default execution does NOT run a one-shot demo and immediately exit.
 
-Special commands: `/exit`, `/help`, `/session`, `/sessions`, `/goal`, `/identity`, `/budget`, `/activity`, `/plan`, `/artifact`, `/tool`, `/project`
+Special commands: `/exit`, `/help`, `/session`, `/sessions`, `/goal`, `/identity`, `/budget`, `/activity`, `/plan`, `/execution`, `/cancel`, `/approve`, `/artifact`, `/tool`, `/project`
 
 ## 10. Implementation Phases
 
@@ -656,13 +657,13 @@ Special commands: `/exit`, `/help`, `/session`, `/sessions`, `/goal`, `/identity
 | Phase 5 | Evaluation / Introspection | ✅ Complete |
 | Phase 6 | Integration and CLI completion | ✅ Complete |
 | Phase 7 | Tool Registry + Planner (work decomposition) | ✅ Complete |
-| Phase 8 | Action Executor + Sandbox (isolated execution) | 📝 Designed |
+| Phase 8 | Action Executor + Sandbox (isolated execution) | ✅ Complete |
 | Phase 9 | Artifact Management (versioned artifact storage) | 📝 Designed |
 | Phase 10 | Enhanced Evaluation (plan-vs-actual verification, replanning) | 📝 Designed |
 | Phase 11 | Project Management + Work Continuity | 📝 Designed |
 | Phase 12 | Integration: conversation → project context → work → artifacts → verification | 📝 Designed |
 
-Phases 1-7 are implemented. Phases 8-12 are designed in this document and await implementation.
+Phases 1-8 are implemented. Phases 9-12 are designed in this document and await implementation.
 
 ### 10.1 Phase 7: Tool Registry + Planner (Implemented)
 
@@ -699,6 +700,47 @@ Phase 7 introduces the ability to decompose user requests into executable work u
 - `/plan` — lists all plans.
 - `/plan <id>` — shows plan details and steps with status markers.
 
+## 10.2 Phase 8: Action Executor + Sandbox (Implemented)
+
+Phase 8 introduces the ability to execute plan steps through isolated tools with async execution, cancel, timeout, permission/approval policy, and SQLite persistence.
+
+**Action Executor** (`internal/action`):
+- `ActionExecutor` executes tool calls from the Tool Registry through a Sandbox Backend.
+- `Execute` validates the tool call, checks policy, persists a `ToolCall` to SQLite, and (if no approval required) starts asynchronous execution.
+- `Approve` marks a pending-approval call as approved and starts its execution.
+- `Cancel` requests cancellation of a running execution.
+- `WaitFor` blocks until an execution reaches a terminal state or times out.
+- `GetExecution` / `ListExecutions` expose persisted execution records.
+- `IsRunning` reports whether an execution is currently in-flight in this process instance.
+- Double-execution prevention: each `Execute` generates a fresh call ID; the store's primary key constraint prevents reuse.
+- Async execution via goroutine; each execution updates the store with running → terminal status, result, error, backend, and timestamps.
+- Approval gating: destructive tools and project-external paths require `ApprovalPending` before execution starts.
+- `Policy` struct (`internal/action/policy.go`) classifies calls into permission zones (`ZoneProject`, `ZoneProjectExternal`, `ZoneDestructive`) and determines approval requirements.
+- Persistence: `tool_calls` table extended with `backend` and `approval_status` columns; `migrateToolCalls()` handles idempotent schema migration.
+- Covered by `internal/action/action_test.go` (10 tests): normal execution, invalid params, unregistered tool, destructive approval, approve-then-execute, cancel, command failure, double execution, list executions, persistence/restore, running calls not auto-resumed.
+
+**Sandbox** (`internal/sandbox`):
+- `Backend` interface: `Execute`, `Cancel`, `IsRunning`, `ID`, `SecurityLevel`.
+- `ProcessBackend` (`internal/sandbox/backend.go`): executes commands as child processes via `os/exec`; process-level isolation (NOT a strong security boundary); enforces timeout via context; propagates cancellation to child process.
+- `ContainerBackend` / `VMBackend`: designed (interface + config structures) but not implemented; return `ErrNotImplemented`.
+- `Spec` describes a single execution (command, args, workdir, env, timeout, resource limits).
+- `Result` captures status, stdout, stderr, exit code, timestamps, backend.
+- `SecurityLevel` values: `none`, `process`, `container`, `vm`.
+- `ValidateWorkDir` and `SanitizeEnv` helper functions.
+- Covered by `internal/sandbox/sandbox_test.go` (12 tests): execute, command not found, timeout, cancel, cancel not found, security level, container not implemented, VM not implemented, validate workdir, new result, terminal statuses, sandbox dir creation.
+
+**Cognitive Core integration** (`internal/cognitive/core.go`):
+- `Core` holds `actionExec *action.ActionExecutor`, initialized lazily in `ensureInitialized` with a `ProcessBackend`.
+- `ExecutePlanStep(planStepID)` — gets the plan step and plan, marks the step running, executes through the Action Executor, waits for completion (when no approval required), and updates the step status to completed/failed based on the result. If approval is required, returns the pending call for later approval.
+- `ApproveExecution(id)` — approves a pending-approval execution and starts it.
+- `GetExecution(id)` / `ListExecutions(status, projectID)` / `CancelExecution(id)` — delegate to the Action Executor.
+
+**CLI** (`cmd/ankent/main.go`):
+- `/execution` — lists all executions.
+- `/execution <id>` — shows execution details (tool, status, approval, parameters, result, error, backend).
+- `/cancel <id>` — requests cancellation of a running execution.
+- `/approve <id>` — approves a pending-approval execution and starts it.
+
 ## 11. Test Plan
 
 ### 11.1 Test Status by Package
@@ -720,6 +762,8 @@ Phase 7 introduces the ability to decompose user requests into executable work u
 | 7 | `internal/tool` | Implemented | ✅ 10 tests | ✅ SQLite (store) | Unit tested; registry + CRUD |
 | 7 | `internal/planner` | Implemented | ✅ 12 tests | ✅ SQLite (store) | Unit tested; decomposition, validation, cycle detection |
 | 7 | `internal/cognitive` | Implemented | ❌ None | ❌ None | Plan methods wired; not unit tested |
+| 8 | `internal/action` | Implemented | ✅ 10 tests | ✅ SQLite (store) | Unit tested; execution, cancel, approval, persistence |
+| 8 | `internal/sandbox` | Implemented | ✅ 12 tests | ❌ None | Unit tested; process backend, container/VM stubs |
 
 ### 11.2 "Implemented" vs "Thoroughly Tested"
 

@@ -10,8 +10,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
+	"time"
 
+	"github.com/satoshiinu/ankent/internal/action"
 	"github.com/satoshiinu/ankent/internal/cognition"
 	"github.com/satoshiinu/ankent/internal/evaluation"
 	"github.com/satoshiinu/ankent/internal/identity"
@@ -19,6 +22,7 @@ import (
 	"github.com/satoshiinu/ankent/internal/motivation"
 	"github.com/satoshiinu/ankent/internal/planner"
 	"github.com/satoshiinu/ankent/internal/runtime"
+	"github.com/satoshiinu/ankent/internal/sandbox"
 	"github.com/satoshiinu/ankent/internal/session"
 	"github.com/satoshiinu/ankent/internal/tool"
 )
@@ -34,6 +38,7 @@ type Core struct {
 	motivation *motivation.Engine
 	evaluation *evaluation.Engine
 	planner    *planner.Planner
+	actionExec *action.ActionExecutor
 }
 
 // NewCore creates a Cognitive Core with all sub-components wired together.
@@ -67,6 +72,12 @@ func (c *Core) ensureInitialized() error {
 	c.motivation = motivation.NewEngine(c.store)
 	c.evaluation = evaluation.NewEngine(c.provider, c.store)
 	c.planner = planner.NewPlanner(c.store, c.toolReg, c.provider)
+
+	// Wire up the Action Executor with a Process Backend for tool execution.
+	workspacePath, _ := os.Getwd()
+	sb := sandbox.NewProcessBackend()
+	c.actionExec = action.NewActionExecutor(c.toolReg, sb, c.store, workspacePath)
+
 	return nil
 }
 
@@ -366,4 +377,111 @@ func (c *Core) IsPlanComplete(planID string) (bool, error) {
 		return false, fmt.Errorf("initialize core: %w", err)
 	}
 	return c.planner.IsPlanComplete(planID)
+}
+
+// ExecutePlanStep executes a single plan step through the Action Executor.
+// It marks the step as running, executes the tool, and (when no approval is
+// required) waits for completion before updating the step status. If approval
+// is required, the step is left running and the pending ToolCall is returned
+// so the caller can arrange approval via ApproveExecution.
+func (c *Core) ExecutePlanStep(planStepID string) (*runtime.ToolCall, error) {
+	if err := c.ensureInitialized(); err != nil {
+		return nil, fmt.Errorf("initialize core: %w", err)
+	}
+
+	step, err := c.store.GetPlanStep(planStepID)
+	if err != nil {
+		return nil, fmt.Errorf("get plan step: %w", err)
+	}
+
+	plan, err := c.planner.GetPlan(step.PlanID)
+	if err != nil {
+		return nil, fmt.Errorf("get plan: %w", err)
+	}
+
+	// Mark step as running.
+	step.Status = runtime.PlanStepStatusRunning
+	now := time.Now()
+	step.StartedAt = &now
+	if err := c.store.UpdatePlanStep(step); err != nil {
+		return nil, fmt.Errorf("update plan step to running: %w", err)
+	}
+
+	// Execute through the Action Executor.
+	call, err := c.actionExec.Execute(context.Background(), step.ToolID, step.Parameters, planStepID, plan.ProjectID)
+	if err != nil {
+		step.Status = runtime.PlanStepStatusFailed
+		step.Error = err.Error()
+		completedAt := time.Now()
+		step.CompletedAt = &completedAt
+		if uErr := c.store.UpdatePlanStep(step); uErr != nil {
+			return nil, fmt.Errorf("execute plan step: %w; update step: %v", err, uErr)
+		}
+		return nil, fmt.Errorf("execute plan step: %w", err)
+	}
+
+	// If approval is required, leave the step running and return the pending call.
+	if call.ApprovalStatus == runtime.ApprovalPending {
+		return call, nil
+	}
+
+	// Wait for completion.
+	final, err := c.actionExec.WaitFor(context.Background(), call.ID, 60*time.Second)
+	if err != nil {
+		step.Status = runtime.PlanStepStatusFailed
+		step.Error = err.Error()
+		completedAt := time.Now()
+		step.CompletedAt = &completedAt
+		if uErr := c.store.UpdatePlanStep(step); uErr != nil {
+			return nil, fmt.Errorf("wait for plan step: %w; update step: %v", err, uErr)
+		}
+		return nil, fmt.Errorf("wait for plan step: %w", err)
+	}
+
+	// Update step based on result.
+	if final.Status == runtime.ToolCallStatusCompleted {
+		step.Status = runtime.PlanStepStatusCompleted
+		step.Result = final.Result
+	} else {
+		step.Status = runtime.PlanStepStatusFailed
+		step.Error = final.Error
+	}
+	step.CompletedAt = final.CompletedAt
+	if err := c.store.UpdatePlanStep(step); err != nil {
+		return nil, fmt.Errorf("update plan step with result: %w", err)
+	}
+
+	return final, nil
+}
+
+// ApproveExecution approves a pending-approval execution and starts it.
+func (c *Core) ApproveExecution(id string) error {
+	if err := c.ensureInitialized(); err != nil {
+		return fmt.Errorf("initialize core: %w", err)
+	}
+	return c.actionExec.Approve(id)
+}
+
+// GetExecution returns a tool call (execution) by ID.
+func (c *Core) GetExecution(id string) (*runtime.ToolCall, error) {
+	if err := c.ensureInitialized(); err != nil {
+		return nil, fmt.Errorf("initialize core: %w", err)
+	}
+	return c.actionExec.GetExecution(id)
+}
+
+// ListExecutions returns tool calls, optionally filtered by status and project.
+func (c *Core) ListExecutions(status runtime.ToolCallStatus, projectID string) ([]*runtime.ToolCall, error) {
+	if err := c.ensureInitialized(); err != nil {
+		return nil, fmt.Errorf("initialize core: %w", err)
+	}
+	return c.actionExec.ListExecutions(status, projectID)
+}
+
+// CancelExecution requests cancellation of a running execution by ID.
+func (c *Core) CancelExecution(id string) error {
+	if err := c.ensureInitialized(); err != nil {
+		return fmt.Errorf("initialize core: %w", err)
+	}
+	return c.actionExec.Cancel(id)
 }

@@ -33,10 +33,62 @@ func NewStore(dbPath string) (*Store, error) {
 		return nil, fmt.Errorf("create schema: %w", err)
 	}
 
+	if err := migrateToolCalls(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate tool_calls: %w", err)
+	}
+
 	return &Store{
 		db:  db,
 		log: slog.New(slog.NewTextHandler(os.Stderr, nil)),
 	}, nil
+}
+
+// migrateToolCalls adds columns that may be missing from older versions of the
+// tool_calls table. It is idempotent: columns that already exist are skipped.
+func migrateToolCalls(db *sql.DB) error {
+	migrations := []struct {
+		column string
+		ddl    string
+	}{
+		{"approval_status", `ALTER TABLE tool_calls ADD COLUMN approval_status TEXT DEFAULT 'not_required'`},
+		{"backend", `ALTER TABLE tool_calls ADD COLUMN backend TEXT`},
+	}
+	for _, m := range migrations {
+		exists, err := columnExists(db, "tool_calls", m.column)
+		if err != nil {
+			return fmt.Errorf("check column %s: %w", m.column, err)
+		}
+		if exists {
+			continue
+		}
+		if _, err := db.Exec(m.ddl); err != nil {
+			return fmt.Errorf("add column %s: %w", m.column, err)
+		}
+	}
+	return nil
+}
+
+// columnExists reports whether the given table has a column with the given name.
+func columnExists(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt interface{}
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Close releases the database connection.
@@ -163,6 +215,8 @@ CREATE TABLE IF NOT EXISTS tool_calls (
     project_id   TEXT,
     parameters   TEXT,
     status       TEXT NOT NULL,
+    approval_status TEXT DEFAULT 'not_required',
+    backend      TEXT,
     result       TEXT,
     error        TEXT,
     started_at   TEXT,

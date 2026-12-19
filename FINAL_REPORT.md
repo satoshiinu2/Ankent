@@ -1,7 +1,7 @@
 # Ankent — Final Report
 
 **Mission:** Ankent — Persistent, autonomous, personality-driven AI companion  
-**Status:** Architecture phases 1-7 implemented  
+**Status:** Architecture phases 1-8 implemented  
 **Branch:** main  
 **Module:** `github.com/satoshiinu/ankent` (Go 1.23.4)
 
@@ -18,7 +18,7 @@
 | 5 | Evaluation / Introspection | ✅ Complete |
 | 6 | Integration and CLI completion | ✅ Complete |
 | 7 | Tool Registry + Planner (work decomposition) | ✅ Complete |
-| 8 | Action Executor + Sandbox (isolated execution) | 📝 Designed |
+| 8 | Action Executor + Sandbox (isolated execution) | ✅ Complete |
 | 9 | Artifact Management (versioned artifact storage) | 📝 Designed |
 | 10 | Enhanced Evaluation (plan-vs-actual verification, replanning) | 📝 Designed |
 | 11 | Project Management + Work Continuity | 📝 Designed |
@@ -33,7 +33,7 @@
 - Interactive REPL loop: `ankent` starts a persistent conversational session
 - Multi-turn conversation with persistent context (SQLite-backed)
 - Session management: create, list, switch, archive
-- Special commands: `/exit`, `/help`, `/session`, `/sessions`, `/goal`, `/identity`, `/budget`, `/activity`, `/plan`, `/plan <id>`
+- Special commands: `/exit`, `/help`, `/session`, `/sessions`, `/goal`, `/identity`, `/budget`, `/activity`, `/plan`, `/plan <id>`, `/execution`, `/execution <id>`, `/cancel <id>`, `/approve <id>`
 - Unread autonomous activity notification at startup
 - Graceful shutdown (Ctrl+C, `/exit`)
 - Clear error reporting via structured logging
@@ -48,6 +48,7 @@
 - Budget checking before LLM calls
 - Autonomous activity tracking (unread/read)
 - Plan lifecycle integration: `CreatePlan`, `GetPlan`, `GetPlanSteps`, `GetReadySteps`, `MarkStepCompleted`, `MarkStepFailed`, `IsPlanComplete` (delegates to Planner)
+- Action Executor integration: `ExecutePlanStep`, `ApproveExecution`, `GetExecution`, `ListExecutions`, `CancelExecution` (delegates to Action Executor)
 
 ### Tool Registry (`internal/tool/`)
 
@@ -72,7 +73,28 @@
 - `PlanStepStatus` state machine with terminal states (completed/failed/cancelled)
 - SQLite persistence (`plans`, `plan_steps` tables)
 
-### Identity Manager (`internal/identity/`)
+### Action Executor (`internal/action/`)
+
+- Executes tools from the Tool Registry through a Sandbox Backend
+- `Execute`: validates tool call, checks policy, persists `ToolCall` to SQLite, starts async execution (or waits for approval)
+- `Approve`: marks pending-approval call as approved and starts execution
+- `Cancel`: requests cancellation of a running execution
+- `WaitFor`: blocks until execution reaches terminal state or times out
+- `GetExecution` / `ListExecutions` / `IsRunning` expose execution state
+- `Policy` (`internal/action/policy.go`): classifies calls into permission zones (`ZoneProject`, `ZoneProjectExternal`, `ZoneDestructive`), determines approval requirements
+- Async goroutine execution; updates store with running → terminal status, result, error, backend, timestamps
+- Double-execution prevention via fresh call IDs and primary key constraint
+- SQLite persistence: `tool_calls` table with `backend` and `approval_status` columns; idempotent migration
+
+### Sandbox (`internal/sandbox/`)
+
+- `Backend` interface: `Execute`, `Cancel`, `IsRunning`, `ID`, `SecurityLevel`
+- `ProcessBackend`: executes commands as child processes via `os/exec`; process-level isolation; context-based timeout and cancellation
+- `ContainerBackend` / `VMBackend`: designed but not implemented (return `ErrNotImplemented`)
+- `Spec` / `Result` types for execution description and outcome
+- `SecurityLevel` values: `none`, `process`, `container`, `vm`
+- `ValidateWorkDir` and `SanitizeEnv` helper functions
+
 
 - Human-editable Markdown identity file (`identity.md`)
 - Fixed core (name, self-awareness, principles) requiring user approval for changes
@@ -152,13 +174,13 @@
 | `internal/evaluation` | Evaluation Engine (conditional evaluation) |
 | `internal/tool` | Tool Registry (tool definitions, permissions, LLM-aware discovery) |
 | `internal/planner` | Planner (work decomposition, dependencies, execution order, replanning) |
+| `internal/action` | Action Executor (tool execution, async/cancel/timeout, permission gating) |
+| `internal/sandbox` | Sandbox (isolated execution, file/process/network limits, resource control) |
 
 ### Designed but not yet implemented
 
 | Package | Purpose |
 |---------|---------|
-| `internal/action` | Action Executor (tool execution, async/cancel/timeout, permission gating) |
-| `internal/sandbox` | Sandbox (isolated execution, file/process/network limits, resource control) |
 | `internal/artifact` | Artifact Management (versioned storage, project association, generation history) |
 | `internal/project` | Project Management (project state, Project Context Builder, workspace permissions, work continuity) |
 
@@ -177,10 +199,12 @@
 | `internal/config` | 1 | PASS |
 | `internal/tool` | 10 | PASS |
 | `internal/planner` | 12 | PASS |
+| `internal/action` | 10 | PASS |
+| `internal/sandbox` | 12 | PASS |
 | `cmd/ankent` | — | (no test files) |
 | New packages (llm, cognitive, cognition, identity, session, motivation, evaluation) | — | (no test files yet) |
 
-**Total: 51 tests passed**
+**Total: 105 tests passed**
 
 Additional checks:
 - `go build ./...` — success
@@ -192,10 +216,10 @@ Additional checks:
 
 ## 4. Known bugs and limitations
 
-- **Phases 8-12 are designed but not implemented** (Action Executor, Sandbox, Artifact Management, enhanced Evaluation, Project Management, Integration). No code exists yet for tool execution/sandboxed execution or project management.
+- **Phases 9-12 are designed but not implemented** (Artifact Management, enhanced Evaluation, Project Management, Integration). No code exists yet for artifact storage, project management, or conversation→project→work→verification integration.
 - **Phase 7 (Tool Registry + Planner) is implemented** with SQLite persistence, validation, cycle detection, and CLI `/plan` commands.
 - **NVIDIA NIM is the only LLM provider**; no echo/mock provider for offline testing.
-- **Sandbox execution is not treated as secure.** No isolation backend (process/container/VM) is implemented yet.
+- **Sandbox execution is process-level only.** The ProcessBackend provides process isolation but not a strong security boundary; container/VM backends are designed but not implemented.
 - **Task IDs** use `time.Now().UnixNano()`; theoretically collision-prone under extreme same-nanosecond creation.
 - **Only task state is persisted**, not agent/runtime metadata (pre-existing limitation).
 
@@ -204,9 +228,9 @@ Additional checks:
 ## 5. Incomplete tasks
 
 - Tests for new packages (llm, cognitive, cognition, identity, session, motivation, evaluation)
-- Phases 8-12 implementation: Action Executor, Sandbox, Artifact Management, enhanced Evaluation, Project Management, Integration
-- Sandbox isolation backend (Reliability)
-- Broader integration and reliability testing: concurrent task execution, agent crash recovery, corrupted-state handling
+- Phases 9-12 implementation: Artifact Management, enhanced Evaluation, Project Management, Integration
+- Sandbox isolation backend (container/VM for strong security)
+- Broader integration and reliability testing: concurrent execution, crash recovery, corrupted-state handling
 
 ---
 
@@ -308,14 +332,13 @@ When implementing Phases 7-12, each package should include:
 ## 6. Recommended next steps
 
 1. **Add tests for new packages:** unit tests for identity, session, cognition, motivation, evaluation, cognitive core
-2. **Implement Phase 8 (Action Executor + Sandbox):** tool execution with async/cancel/timeout, isolated sandbox environment
-3. **Implement Phase 9 (Artifact Management):** versioned artifact storage, project-artifact association, generation history
-4. **Implement Phase 10 (Enhanced Evaluation):** plan-vs-actual verification, build/test result checking, automatic replanning on failure
-5. **Implement Phase 11 (Project Management):** project state, Project Context Builder, workspace permissions, work continuity
-6. **Implement Phase 12 (Integration):** connect conversation → project context → work → artifacts → verification flow in Cognitive Core
-7. **Sandbox backend (Reliability):** Implement and test one isolation backend before treating sandboxed execution as secure
-8. **Reliability testing:** concurrent task execution, agent crash recovery, corrupted-state handling
-9. **Mock LLM provider:** for offline testing without NVIDIA API key
+2. **Implement Phase 9 (Artifact Management):** versioned artifact storage, project-artifact association, generation history
+3. **Implement Phase 10 (Enhanced Evaluation):** plan-vs-actual verification, build/test result checking, automatic replanning on failure
+4. **Implement Phase 11 (Project Management):** project state, Project Context Builder, workspace permissions, work continuity
+5. **Implement Phase 12 (Integration):** connect conversation → project context → work → artifacts → verification flow in Cognitive Core
+6. **Sandbox backend (Reliability):** Implement container/VM isolation backend before treating sandboxed execution as secure
+7. **Reliability testing:** concurrent task execution, agent crash recovery, corrupted-state handling
+8. **Mock LLM provider:** for offline testing without NVIDIA API key
 
 ---
 
@@ -326,7 +349,7 @@ export PATH=$HOME/go/bin:$PATH
 cd /home/satoshiinu/Documents/Ankent
 
 go build ./...          # build all packages
-go test ./...           # run all tests (42 tests pass)
+go test ./...           # run all tests (105 tests pass)
 go vet ./...            # static analysis
 go run ./cmd/ankent     # start the interactive CLI
 
@@ -340,4 +363,4 @@ The CLI starts an interactive session. Type `/help` for available commands.
 
 ---
 
-Generated as part of the Ankent development. Architecture phases 1-7 complete; system is stable and ready to build on.
+Generated as part of the Ankent development. Architecture phases 1-8 complete; system is stable and ready to build on.

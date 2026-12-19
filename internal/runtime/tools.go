@@ -174,6 +174,11 @@ func (s *Store) DeleteTool(id string) error {
 	return nil
 }
 
+// terminal reports whether the status is terminal.
+func (s ToolCallStatus) IsTerminal() bool {
+	return s == ToolCallStatusCompleted || s == ToolCallStatusFailed || s == ToolCallStatusCancelled
+}
+
 // boolToInt converts a bool to 0 or 1 for SQLite storage.
 func boolToInt(b bool) int {
 	if b {
@@ -193,38 +198,55 @@ const (
 	ToolCallStatusCancelled ToolCallStatus = "cancelled"
 )
 
+// ApprovalStatus represents the user-approval state of a tool call.
+type ApprovalStatus string
+
+const (
+	// ApprovalNotRequired means no user approval is needed to execute.
+	ApprovalNotRequired ApprovalStatus = "not_required"
+	// ApprovalPending means the call is waiting for user approval.
+	ApprovalPending ApprovalStatus = "pending"
+	// ApprovalApproved means the call has been approved for execution.
+	ApprovalApproved ApprovalStatus = "approved"
+	// ApprovalRejected means the call was rejected by the user.
+	ApprovalRejected ApprovalStatus = "rejected"
+)
+
 // ToolCall represents a single invocation of a tool.
 type ToolCall struct {
-	ID          string         `json:"id"`
-	ToolID      string         `json:"tool_id"`
-	PlanStepID  string         `json:"plan_step_id,omitempty"`
-	ProjectID   string         `json:"project_id,omitempty"`
-	Parameters  string         `json:"parameters"` // JSON
-	Status      ToolCallStatus `json:"status"`
-	Result      string         `json:"result,omitempty"` // JSON
-	Error       string         `json:"error,omitempty"`
-	StartedAt   *time.Time     `json:"started_at,omitempty"`
-	CompletedAt *time.Time     `json:"completed_at,omitempty"`
+	ID             string         `json:"id"`
+	ToolID         string         `json:"tool_id"`
+	PlanStepID     string         `json:"plan_step_id,omitempty"`
+	ProjectID      string         `json:"project_id,omitempty"`
+	Parameters     string         `json:"parameters"` // JSON
+	Status         ToolCallStatus `json:"status"`
+	ApprovalStatus ApprovalStatus `json:"approval_status"`
+	Result         string         `json:"result,omitempty"` // JSON
+	Error          string         `json:"error,omitempty"`
+	StartedAt      *time.Time     `json:"started_at,omitempty"`
+	CompletedAt    *time.Time     `json:"completed_at,omitempty"`
+	Backend        string         `json:"backend,omitempty"`
 }
 
 // NewToolCall creates a new pending tool call.
 func NewToolCall(id, toolID, parameters string) *ToolCall {
 	now := time.Now()
 	return &ToolCall{
-		ID:         id,
-		ToolID:     toolID,
-		Parameters: parameters,
-		Status:     ToolCallStatusPending,
-		StartedAt:  &now,
+		ID:             id,
+		ToolID:         toolID,
+		Parameters:     parameters,
+		Status:         ToolCallStatusPending,
+		ApprovalStatus: ApprovalNotRequired,
+		StartedAt:      &now,
 	}
 }
 
 // InsertToolCall persists a new tool call.
 func (s *Store) InsertToolCall(call *ToolCall) error {
-	const q = `INSERT INTO tool_calls (id, tool_id, plan_step_id, project_id, parameters, status, result, error, started_at, completed_at)
-	           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	const q = `INSERT INTO tool_calls (id, tool_id, plan_step_id, project_id, parameters, status, approval_status, backend, result, error, started_at, completed_at)
+	           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	_, err := s.db.Exec(q, call.ID, call.ToolID, call.PlanStepID, call.ProjectID, call.Parameters,
-		call.Status, call.Result, call.Error, timePtrToStr(call.StartedAt), timePtrToStr(call.CompletedAt))
+		call.Status, call.ApprovalStatus, call.Backend, call.Result, call.Error, timePtrToStr(call.StartedAt), timePtrToStr(call.CompletedAt))
 	if err != nil {
 		return fmt.Errorf("insert tool_call %s: %w", call.ID, err)
 	}
@@ -233,12 +255,12 @@ func (s *Store) InsertToolCall(call *ToolCall) error {
 
 // GetToolCall loads a tool call by ID.
 func (s *Store) GetToolCall(id string) (*ToolCall, error) {
-	const q = `SELECT id, tool_id, plan_step_id, project_id, parameters, status, result, error, started_at, completed_at
+	const q = `SELECT id, tool_id, plan_step_id, project_id, parameters, status, approval_status, backend, result, error, started_at, completed_at
 	           FROM tool_calls WHERE id = ?`
 	call := &ToolCall{}
 	var startedAt, completedAt sql.NullString
 	if err := s.db.QueryRow(q, id).Scan(&call.ID, &call.ToolID, &call.PlanStepID, &call.ProjectID,
-		&call.Parameters, &call.Status, &call.Result, &call.Error, &startedAt, &completedAt); err != nil {
+		&call.Parameters, &call.Status, &call.ApprovalStatus, &call.Backend, &call.Result, &call.Error, &startedAt, &completedAt); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, ErrTaskNotFound
 		}
@@ -259,17 +281,17 @@ func (s *Store) ListToolCalls(status ToolCallStatus, projectID string) ([]*ToolC
 	var err error
 	switch {
 	case status != "" && projectID != "":
-		rows, err = s.db.Query(`SELECT id, tool_id, plan_step_id, project_id, parameters, status, result, error, started_at, completed_at
+		rows, err = s.db.Query(`SELECT id, tool_id, plan_step_id, project_id, parameters, status, approval_status, backend, result, error, started_at, completed_at
 		                        FROM tool_calls WHERE status = ? AND project_id = ? ORDER BY started_at`,
 			status, projectID)
 	case status != "":
-		rows, err = s.db.Query(`SELECT id, tool_id, plan_step_id, project_id, parameters, status, result, error, started_at, completed_at
+		rows, err = s.db.Query(`SELECT id, tool_id, plan_step_id, project_id, parameters, status, approval_status, backend, result, error, started_at, completed_at
 		                        FROM tool_calls WHERE status = ? ORDER BY started_at`, status)
 	case projectID != "":
-		rows, err = s.db.Query(`SELECT id, tool_id, plan_step_id, project_id, parameters, status, result, error, started_at, completed_at
+		rows, err = s.db.Query(`SELECT id, tool_id, plan_step_id, project_id, parameters, status, approval_status, backend, result, error, started_at, completed_at
 		                        FROM tool_calls WHERE project_id = ? ORDER BY started_at`, projectID)
 	default:
-		rows, err = s.db.Query(`SELECT id, tool_id, plan_step_id, project_id, parameters, status, result, error, started_at, completed_at
+		rows, err = s.db.Query(`SELECT id, tool_id, plan_step_id, project_id, parameters, status, approval_status, backend, result, error, started_at, completed_at
 		                        FROM tool_calls ORDER BY started_at`)
 	}
 	if err != nil {
@@ -282,7 +304,7 @@ func (s *Store) ListToolCalls(status ToolCallStatus, projectID string) ([]*ToolC
 		call := &ToolCall{}
 		var startedAt, completedAt sql.NullString
 		if err := rows.Scan(&call.ID, &call.ToolID, &call.PlanStepID, &call.ProjectID,
-			&call.Parameters, &call.Status, &call.Result, &call.Error, &startedAt, &completedAt); err != nil {
+			&call.Parameters, &call.Status, &call.ApprovalStatus, &call.Backend, &call.Result, &call.Error, &startedAt, &completedAt); err != nil {
 			return nil, fmt.Errorf("scan tool_call: %w", err)
 		}
 		if err := parseTime(startedAt, &call.StartedAt); err != nil {
@@ -302,9 +324,10 @@ func (s *Store) ListToolCalls(status ToolCallStatus, projectID string) ([]*ToolC
 // UpdateToolCall persists changes to an existing tool call.
 func (s *Store) UpdateToolCall(call *ToolCall) error {
 	const q = `UPDATE tool_calls SET tool_id = ?, plan_step_id = ?, project_id = ?, parameters = ?,
-	           status = ?, result = ?, error = ?, started_at = ?, completed_at = ? WHERE id = ?`
+	           status = ?, approval_status = ?, backend = ?, result = ?, error = ?, started_at = ?, completed_at = ? WHERE id = ?`
 	_, err := s.db.Exec(q, call.ToolID, call.PlanStepID, call.ProjectID, call.Parameters,
-		call.Status, call.Result, call.Error, timePtrToStr(call.StartedAt), timePtrToStr(call.CompletedAt), call.ID)
+		call.Status, call.ApprovalStatus, call.Backend, call.Result, call.Error,
+		timePtrToStr(call.StartedAt), timePtrToStr(call.CompletedAt), call.ID)
 	if err != nil {
 		return fmt.Errorf("update tool_call %s: %w", call.ID, err)
 	}
