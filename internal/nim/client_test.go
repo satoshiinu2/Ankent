@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/satoshiinu/ankent/internal/runtime"
 )
@@ -147,10 +148,55 @@ func TestClientSendCorrectPayload(t *testing.T) {
 	}
 }
 
+func TestClientExecuteStreaming(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"content":"Hello"},"index":0}]}
+`)
+		_, _ = io.WriteString(w, `data: {"choices":[{"delta":{"content":" world"},"index":0}]}
+`)
+		_, _ = io.WriteString(w, `data: [DONE]
+`)
+	}))
+	defer srv.Close()
+
+	config := Config{APIKey: "test-key", BaseURL: srv.URL, Stream: true}
+	client := NewClient(config)
+
+	task := runtime.NewTask("t1", "nim", 1, []byte("say hello"))
+	result, err := client.Execute(context.Background(), task)
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if string(result) != "Hello world" {
+		t.Errorf("result = %q, want %q", string(result), "Hello world")
+	}
+}
+
+func TestClientExecuteStreamingEmpty(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `data: [DONE]
+`)
+	}))
+	defer srv.Close()
+
+	config := Config{APIKey: "test-key", BaseURL: srv.URL, Stream: true}
+	client := NewClient(config)
+
+	task := runtime.NewTask("t1", "nim", 1, []byte("x"))
+	if _, err := client.Execute(context.Background(), task); err == nil {
+		t.Fatal("expected error for empty streaming response")
+	}
+}
+
 func TestLoadConfigDefaults(t *testing.T) {
 	os.Unsetenv("NVIDIA_BASE_URL")
 	os.Unsetenv("NVIDIA_API_KEY")
 	os.Unsetenv("NVIDIA_MODEL")
+	os.Unsetenv("NVIDIA_TIMEOUT")
+	os.Unsetenv("NVIDIA_STREAM")
+	os.Unsetenv("NVIDIA_MAX_TOKENS")
 
 	config := LoadConfig()
 	if config.BaseURL != "https://integrate.api.nvidia.com/v1" {
@@ -161,5 +207,44 @@ func TestLoadConfigDefaults(t *testing.T) {
 	}
 	if config.Model != "" {
 		t.Errorf("Model = %q, want empty", config.Model)
+	}
+	if config.Timeout != defaultTimeout {
+		t.Errorf("Timeout = %v, want %v", config.Timeout, defaultTimeout)
+	}
+	if config.Stream {
+		t.Errorf("Stream = %v, want false", config.Stream)
+	}
+	if config.MaxTokens != 0 {
+		t.Errorf("MaxTokens = %v, want 0", config.MaxTokens)
+	}
+}
+
+func TestLoadConfigTimeoutFromEnv(t *testing.T) {
+	os.Unsetenv("NVIDIA_TIMEOUT")
+	os.Setenv("NVIDIA_TIMEOUT", "45s")
+
+	config := LoadConfig()
+	if config.Timeout != 45*time.Second {
+		t.Errorf("Timeout = %v, want 45s", config.Timeout)
+	}
+}
+
+func TestLoadConfigStreamFromEnv(t *testing.T) {
+	os.Unsetenv("NVIDIA_STREAM")
+	os.Setenv("NVIDIA_STREAM", "true")
+
+	config := LoadConfig()
+	if !config.Stream {
+		t.Errorf("Stream = %v, want true", config.Stream)
+	}
+}
+
+func TestLoadConfigMaxTokensFromEnv(t *testing.T) {
+	os.Unsetenv("NVIDIA_MAX_TOKENS")
+	os.Setenv("NVIDIA_MAX_TOKENS", "512")
+
+	config := LoadConfig()
+	if config.MaxTokens != 512 {
+		t.Errorf("MaxTokens = %v, want 512", config.MaxTokens)
 	}
 }

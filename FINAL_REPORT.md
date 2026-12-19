@@ -36,11 +36,12 @@
 
 ### NVIDIA NIM Integration (`internal/nim/`)
 - **Client** (`client.go`): OpenAI-compatible chat completion client implementing `runtime.Executor`.
-  - POST to `<base-url>/chat/completions` with `model`, `messages`, `temperature`, `max_tokens`.
+  - POST to `<base-url>/chat/completions` with `model`, `messages`, `temperature`, and optionally `max_tokens` and `stream`.
   - Auth: `Authorization: Bearer <api-key>` (never logged).
   - Response validation: non-empty `choices` array; `choices[0].message.content` must be non-empty.
+  - **Streaming (SSE)**: when `NVIDIA_STREAM=true`, uses `text/event-stream` and accumulates `delta.content` chunks until `[DONE]`, avoiding timeout issues on long responses.
   - Error handling: missing `NVIDIA_API_KEY` returns error (no silent fallback to echo). Non-200 status codes return status + body. Context cancellation propagated via `http.NewRequestWithContext`.
-- **Config** (`LoadConfig`): reads `NVIDIA_API_KEY`, `NVIDIA_BASE_URL` (default: `https://integrate.api.nvidia.com/v1`), `NVIDIA_MODEL` from environment.
+- **Config** (`LoadConfig`): reads `NVIDIA_API_KEY`, `NVIDIA_BASE_URL` (default: `https://integrate.api.nvidia.com/v1`), `NVIDIA_MODEL`, `NVIDIA_TIMEOUT` (default: `300s`), `NVIDIA_STREAM` (default: `false`), `NVIDIA_MAX_TOKENS` from environment.
 
 ### CLI Demo (`cmd/ankent/`)
 - Loads `.env` at startup.
@@ -90,13 +91,13 @@
 | `internal/runtime` | 21 | PASS |
 | `internal/memory` | 4 | PASS |
 | `internal/loop` | 3 | PASS |
-| `internal/nim` | 8 | PASS |
+| `internal/nim` | 13 | PASS |
 | `internal/config` | 1 | PASS |
 | `cmd/ankent` | — | (no test files) |
 
-**Total: 37 tests passed**
+**Total: 42 tests passed**
 
-Test coverage includes: task transitions (valid/invalid/terminal), store CRUD, priority-ordered listing, restart recovery, executor success/failure/missing-executor, context cancellation, coordinator task creation, memory write/read/delete/list, atomic-write cleanup, loop tick/no-pending/execution/cancellation, NIM client success/empty-content/no-choices/HTTP-error/context-cancellation/payload-validation/config-defaults, `.env` loading/missing-file/precedence.
+Test coverage includes: task transitions (valid/invalid/terminal), store CRUD, priority-ordered listing, restart recovery, executor success/failure/missing-executor, context cancellation, coordinator task creation, memory write/read/delete/list, atomic-write cleanup, loop tick/no-pending/execution/cancellation, NIM client success/empty-content/no-choices/HTTP-error/context-cancellation/payload-validation/config-defaults/streaming/streaming-empty/stream-timeout/stream-maxtokens, `.env` loading/missing-file/precedence.
 
 Additional checks:
 - `go build ./...` — success

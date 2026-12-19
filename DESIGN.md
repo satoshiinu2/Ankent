@@ -173,6 +173,9 @@ precedence over values in `.env`.
 | `NVIDIA_API_KEY` | NVIDIA NIM API key (required for `nim` executor) | *(none)* |
 | `NVIDIA_BASE_URL` | NIM API base URL | `https://integrate.api.nvidia.com/v1` |
 | `NVIDIA_MODEL` | Model name for chat completions | *(none)* |
+| `NVIDIA_TIMEOUT` | HTTP request timeout (Go duration format, e.g. `300s`) | `300s` |
+| `NVIDIA_STREAM` | Enable streaming (SSE) responses | `false` |
+| `NVIDIA_MAX_TOKENS` | Maximum tokens in model response | *(none)* |
 
 A `.env.example` file is provided as a template; copy it to `.env` and fill in
 your values. `.env` is gitignored and must not be committed.
@@ -186,17 +189,23 @@ about NIM.
 
 - **Request**: POST `<base-url>/chat/completions` with a JSON body containing
   `model`, `messages` (single user message from the task payload), `temperature`,
-  and `max_tokens`. Authenticated with `Authorization: Bearer <api-key>`.
+  and optionally `max_tokens` and `stream`. Authenticated with
+  `Authorization: Bearer <api-key>`.
 - **Response validation**: the response must contain a non-empty `choices`
   array; `choices[0].message.content` must be non-empty. Empty or missing
   content returns an error.
+- **Streaming (SSE)**: when `NVIDIA_STREAM=true`, the client uses
+  `text/event-stream` and accumulates `delta.content` chunks until `[DONE]`.
+  This avoids timeout issues on long non-streaming responses.
 - **Error handling**: missing `NVIDIA_API_KEY` returns an error (no silent
   fallback to echo). Non-200 HTTP status codes return the status and body.
   Context cancellation is propagated through `http.NewRequestWithContext`.
 - **No API key logging**: the `Authorization` header value is never logged.
+- **Timeout**: configurable via `NVIDIA_TIMEOUT` (Go duration, default `300s`).
 
 To use: set `ANKENT_EXECUTOR=nim` and provide `NVIDIA_API_KEY` (and optionally
-`NVIDIA_MODEL` / `NVIDIA_BASE_URL`) via environment or `.env`.
+`NVIDIA_MODEL` / `NVIDIA_BASE_URL` / `NVIDIA_TIMEOUT` / `NVIDIA_STREAM` /
+`NVIDIA_MAX_TOKENS`) via environment or `.env`.
 
 ## 14. Future Work
 
