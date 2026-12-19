@@ -1,36 +1,32 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"log/slog"
 	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
 
+	"github.com/satoshiinu/ankent/internal/cognitive"
 	"github.com/satoshiinu/ankent/internal/config"
+	"github.com/satoshiinu/ankent/internal/identity"
+	"github.com/satoshiinu/ankent/internal/llm"
 	"github.com/satoshiinu/ankent/internal/nim"
 	"github.com/satoshiinu/ankent/internal/runtime"
+	"github.com/satoshiinu/ankent/internal/session"
 )
-
-// echoExecutor is a demo executor that returns the task payload as the result.
-type echoExecutor struct{}
-
-func (e *echoExecutor) Execute(ctx context.Context, task *runtime.Task) ([]byte, error) {
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	default:
-	}
-	return append([]byte(nil), task.Payload...), nil
-}
 
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
-	// Load .env file if present. Environment variables already set take
-	// precedence over values in .env.
+	// 1. Load .env file if present.
 	_ = config.LoadEnvFile(".env")
 
-	// 1. Open (or create) the SQLite store. Tasks persist here across restarts.
+	// 2. Open (or create) the SQLite store.
 	dbPath := os.Getenv("ANKENT_DB")
 	if dbPath == "" {
 		dbPath = "./data/ankent.db"
@@ -42,82 +38,348 @@ func main() {
 	}
 	defer store.Close()
 
-	// 2. Create the runtime and register an agent with the selected executor.
-	rt := runtime.NewRuntime(store)
-	agent := runtime.NewAgent("agent-1")
+	// 3. Initialize LLM provider (NVIDIA NIM).
+	nimCfg := nim.LoadConfig()
+	nimClient := nim.NewClient(nimCfg)
+	var provider llm.Provider = nim.NewLLMAdapter(nimClient)
 
-	executorType := os.Getenv("ANKENT_EXECUTOR")
-	if executorType == "" {
-		executorType = "echo"
+	// 4. Initialize identity manager.
+	identityPath := os.Getenv("ANKENT_IDENTITY_FILE")
+	if identityPath == "" {
+		identityPath = "./identity.md"
+	}
+	idMgr := identity.NewManager(store, identityPath)
+	if _, err := idMgr.Load(); err != nil {
+		log.Error("failed to load identity", "error", err)
+		os.Exit(1)
 	}
 
-	switch executorType {
-	case "echo":
-		agent.RegisterExecutor("echo", &echoExecutor{})
-	case "nim":
-		cfg := nim.LoadConfig()
-		nimClient := nim.NewClient(cfg)
-		if cfg.APIKey == "" {
-			log.Error("NVIDIA_API_KEY is required when ANKENT_EXECUTOR=nim")
+	// 5. Initialize session manager.
+	sessMgr := session.NewManager(store)
+
+	// 6. Initialize cognitive core.
+	core := cognitive.NewCore(store, provider, idMgr, sessMgr)
+
+	// 7. Initialize budget limits (from env or defaults).
+	if err := initBudget(store); err != nil {
+		log.Error("failed to init budget", "error", err)
+		os.Exit(1)
+	}
+
+	// 8. Create or resume a session.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	sessID := os.Getenv("ANKENT_SESSION_ID")
+	var sess *runtime.Session
+	if sessID != "" {
+		var err error
+		sess, err = sessMgr.Get(sessID)
+		if err != nil {
+			log.Warn("session not found, creating new", "id", sessID, "error", err)
+			sess = nil
+		}
+	}
+	if sess == nil {
+		title := os.Getenv("ANKENT_SESSION_TITLE")
+		if title == "" {
+			title = fmt.Sprintf("Session %s", timeNowStr())
+		}
+		sess, err = sessMgr.Create(runtime.NextID(), title)
+		if err != nil {
+			log.Error("failed to create session", "error", err)
 			os.Exit(1)
 		}
-		agent.RegisterExecutor("nim", nimClient)
-	default:
-		log.Error("unknown executor", "executor", executorType, "valid", "echo, nim")
-		os.Exit(1)
+		sessID = sess.ID
 	}
-	rt.RegisterAgent(agent)
+	fmt.Printf("Ankent session started (id: %s)\n", sess.ID)
+	fmt.Printf("Title: %s\n", sess.Title)
+	fmt.Println("Type your message and press Enter. Commands: /exit, /help, /session, /goal, /identity, /budget, /activity")
+	fmt.Println("Press Ctrl+C to exit.")
+	fmt.Println()
 
-	// 3. Create a coordinator bound to the runtime.
-	coord := runtime.NewCoordinator("coord-1", rt)
-
-	ctx := context.Background()
-
-	// 4. Coordinator creates a task and persists it.
-	taskType := os.Getenv("ANKENT_TASK_TYPE")
-	if taskType == "" {
-		taskType = executorType
-	}
-	taskPayload := []byte(os.Getenv("ANKENT_TASK_PAYLOAD"))
-	if len(taskPayload) == 0 {
-		taskPayload = []byte("hello ankent")
-	}
-	taskPriority := 1
-	task, err := coord.CreateTask(ctx, taskType, taskPriority, taskPayload)
+	// 9. Show unread autonomous activity notifications at startup.
+	unreadCount, err := core.GetUnreadActivityCount()
 	if err != nil {
-		log.Error("failed to create task", "error", err)
-		os.Exit(1)
+		log.Warn("failed to check unread activities", "error", err)
 	}
-	fmt.Printf("created task: id=%s type=%s status=%s\n", task.ID, task.Type, task.Status)
-
-	// 5. The agent receives and executes the task; the result is persisted.
-	updated, err := rt.RunTask(ctx, task)
-	if err != nil {
-		log.Error("failed to run task", "id", task.ID, "error", err)
-		os.Exit(1)
-	}
-	fmt.Printf("executed task: id=%s status=%s result=%q\n", updated.ID, updated.Status, string(updated.Result))
-
-	// 6. Confirm the task persisted through a "restart" by reopening the store.
-	store.Close()
-	store2, err := runtime.NewStore(dbPath)
-	if err != nil {
-		log.Error("failed to reopen store", "error", err)
-		os.Exit(1)
-	}
-	defer store2.Close()
-
-	recovered, err := store2.Get(task.ID)
-	if err != nil {
-		log.Error("failed to recover task after restart", "id", task.ID, "error", err)
-		os.Exit(1)
-	}
-	fmt.Printf("recovered after restart: id=%s status=%s result=%q\n", recovered.ID, recovered.Status, string(recovered.Result))
-
-	if recovered.Status != runtime.TaskStatusCompleted || len(recovered.Result) == 0 {
-		log.Error("recovered task state does not match expected")
-		os.Exit(1)
+	if unreadCount > 0 {
+		activities, err := core.ListUnreadActivities(5)
+		if err != nil {
+			log.Warn("failed to list activities", "error", err)
+		} else {
+			fmt.Printf("*** %d unread autonomous activity notification(s) ***\n", unreadCount)
+			for _, a := range activities {
+				fmt.Printf("  [%s] %s (trigger: %s)\n", a.CreatedAt.Format("2006-01-02 15:04"), a.Summary, a.TriggerType)
+			}
+			fmt.Println()
+		}
 	}
 
-	fmt.Println("ok: core runtime milestone complete")
+	// 10. Interactive REPL loop.
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
+
+	for {
+		fmt.Print("ankent> ")
+		if !scanner.Scan() {
+			break // EOF
+		}
+		input := strings.TrimSpace(scanner.Text())
+		if input == "" {
+			continue
+		}
+
+		// Handle special commands.
+		if strings.HasPrefix(input, "/") {
+			handled, shouldExit, err := handleCommand(input, core, sessMgr, idMgr, store, sessID, log)
+			if err != nil {
+				log.Error("command error", "error", err)
+			}
+			if shouldExit {
+				break
+			}
+			if handled {
+				continue
+			}
+			// Unknown command: fall through to normal processing.
+		}
+
+		// Check budget before LLM call.
+		ok, err := core.CheckBudget("cycle", "api_calls")
+		if err != nil {
+			log.Warn("budget check failed", "error", err)
+		} else if !ok {
+			fmt.Println("Budget limit reached for this cycle. LLM autonomous activity is paused.")
+			fmt.Println("You can still chat, but autonomous tasks are suspended until the budget resets.")
+			fmt.Println()
+			continue
+		}
+
+		// Process user input through cognitive core.
+		response, err := core.HandleInput(ctx, sessID, input)
+		if err != nil {
+			if ctx.Err() != nil {
+				fmt.Println("Session interrupted.")
+				break
+			}
+			log.Error("failed to process input", "error", err)
+			fmt.Printf("Error: %v\n", err)
+			continue
+		}
+
+		// Consume budget for the LLM call.
+		_ = core.ConsumeBudget("cycle", "api_calls", 1)
+
+		fmt.Println(response)
+		fmt.Println()
+	}
+
+	fmt.Println("Ankent session ended. Goodbye!")
 }
+
+// handleCommand processes special commands starting with /.
+// Returns (handled, shouldExit, error).
+func handleCommand(input string, core *cognitive.Core, sessMgr *session.Manager, idMgr *identity.Manager, store *runtime.Store, sessID string, log *slog.Logger) (bool, bool, error) {
+	parts := strings.Fields(input)
+	cmd := strings.ToLower(parts[0])
+
+	switch cmd {
+	case "/exit", "/quit":
+		return true, true, nil
+
+	case "/help":
+		fmt.Println("Available commands:")
+		fmt.Println("  /exit, /quit    - Exit the session")
+		fmt.Println("  /help           - Show this help")
+		fmt.Println("  /session        - Show current session info")
+		fmt.Println("  /session <id>   - Switch to another session")
+		fmt.Println("  /sessions       - List all sessions")
+		fmt.Println("  /goal           - List active goals")
+		fmt.Println("  /goal <text>    - Create a new goal")
+		fmt.Println("  /identity       - Show current identity")
+		fmt.Println("  /budget         - Show budget status")
+		fmt.Println("  /activity       - Show unread autonomous activities")
+		fmt.Println("  /activity read <id> - Mark an activity as read")
+		return true, false, nil
+
+	case "/session":
+		if len(parts) > 1 {
+			// Switch session.
+			newSess, err := sessMgr.Get(parts[1])
+			if err != nil {
+				return true, false, fmt.Errorf("session not found: %s", parts[1])
+			}
+			sessID = newSess.ID
+			fmt.Printf("Switched to session: %s (id: %s)\n", newSess.Title, newSess.ID)
+		} else {
+			s, err := sessMgr.Get(sessID)
+			if err != nil {
+				return true, false, fmt.Errorf("failed to get session: %w", err)
+			}
+			fmt.Printf("Current session: %s (id: %s)\n", s.Title, s.ID)
+			fmt.Printf("Status: %s, Last active: %s\n", s.Status, s.LastActiveAt.Format("2006-01-02 15:04"))
+			if s.Summary != "" {
+				fmt.Printf("Summary: %s\n", s.Summary)
+			}
+		}
+		return true, false, nil
+
+	case "/sessions":
+		sessions, err := sessMgr.List()
+		if err != nil {
+			return true, false, fmt.Errorf("failed to list sessions: %w", err)
+		}
+		fmt.Println("Sessions:")
+		for _, s := range sessions {
+			marker := ""
+			if s.ID == sessID {
+				marker = " (current)"
+			}
+			fmt.Printf("  %s - %s%s\n", s.ID, s.Title, marker)
+		}
+		return true, false, nil
+
+	case "/goal":
+		if len(parts) > 1 {
+			goalText := strings.Join(parts[1:], " ")
+			goal, err := core.MotivationCreateGoal(goalText, "user_request", 1)
+			if err != nil {
+				return true, false, fmt.Errorf("failed to create goal: %w", err)
+			}
+			fmt.Printf("Goal created: %s (id: %s)\n", goal.Description, goal.ID)
+		} else {
+			goals, err := core.MotivationListActiveGoals()
+			if err != nil {
+				return true, false, fmt.Errorf("failed to list goals: %w", err)
+			}
+			if len(goals) == 0 {
+				fmt.Println("No active goals.")
+			} else {
+				fmt.Println("Active goals:")
+				for _, g := range goals {
+					fmt.Printf("  %s - %s (priority: %d)\n", g.ID, g.Description, g.Priority)
+				}
+			}
+		}
+		return true, false, nil
+
+	case "/identity":
+		id := idMgr.Get()
+		if id == nil {
+			return true, false, fmt.Errorf("identity not loaded")
+		}
+		fmt.Println("Identity:")
+		fmt.Printf("  Name: %s\n", id.Name)
+		fmt.Printf("  Self-awareness: %s\n", id.SelfAwareness)
+		fmt.Println("  Principles:")
+		for _, p := range id.Principles {
+			fmt.Printf("    - %s\n", p)
+		}
+		fmt.Println("  Values:")
+		for _, v := range id.Values {
+			fmt.Printf("    - %s\n", v)
+		}
+		fmt.Println("  Interests:")
+		for _, i := range id.Interests {
+			fmt.Printf("    - %s\n", i)
+		}
+		return true, false, nil
+
+	case "/budget":
+		limits, err := store.ListBudgetLimits()
+		if err != nil {
+			return true, false, fmt.Errorf("failed to list budgets: %w", err)
+		}
+		fmt.Println("Budget status:")
+		for _, b := range limits {
+			pct := 0
+			if b.LimitValue > 0 {
+				pct = b.CurrentValue * 100 / b.LimitValue
+			}
+			status := "OK"
+			if b.CurrentValue >= b.LimitValue {
+				status = "LIMIT REACHED"
+			}
+			fmt.Printf("  %s/%s: %d/%d (%d%%) - %s, resets at %s\n",
+				b.Scope, b.Metric, b.CurrentValue, b.LimitValue, pct, status, b.ResetAt.Format("2006-01-02 15:04"))
+		}
+		return true, false, nil
+
+	case "/activity":
+		if len(parts) > 2 && parts[1] == "read" {
+			if err := core.MarkActivityRead(parts[2]); err != nil {
+				return true, false, fmt.Errorf("failed to mark activity as read: %w", err)
+			}
+			fmt.Printf("Activity %s marked as read.\n", parts[2])
+		} else {
+			count, err := core.GetUnreadActivityCount()
+			if err != nil {
+				return true, false, fmt.Errorf("failed to count activities: %w", err)
+			}
+			fmt.Printf("Unread activities: %d\n", count)
+			if count > 0 {
+				activities, err := core.ListUnreadActivities(10)
+				if err != nil {
+					return true, false, fmt.Errorf("failed to list activities: %w", err)
+				}
+				for _, a := range activities {
+					fmt.Printf("  %s [%s] %s (trigger: %s)\n", a.ID[:8], a.CreatedAt.Format("2006-01-02 15:04"), a.Summary, a.TriggerType)
+				}
+			}
+		}
+		return true, false, nil
+
+	default:
+		fmt.Printf("Unknown command: %s. Type /help for available commands.\n", cmd)
+		return true, false, nil
+	}
+}
+
+// initBudget initializes default budget limits if they don't exist.
+func initBudget(store *runtime.Store) error {
+	now := time.Now()
+	dayReset := now.Add(24 * time.Hour).Truncate(time.Hour)
+	cycleReset := now.Add(1 * time.Hour).Truncate(time.Hour)
+
+	defaults := []struct {
+		scope  string
+		metric string
+		limit  int
+		reset  string
+	}{
+		{"cycle", "api_calls", 50, cycleReset.Format(time.RFC3339Nano)},
+		{"cycle", "tokens", 100000, cycleReset.Format(time.RFC3339Nano)},
+		{"cycle", "execution_seconds", 300, cycleReset.Format(time.RFC3339Nano)},
+		{"day", "api_calls", 500, dayReset.Format(time.RFC3339Nano)},
+		{"day", "tokens", 1000000, dayReset.Format(time.RFC3339Nano)},
+	}
+
+	for _, d := range defaults {
+		existing, err := store.GetBudgetLimitByScopeMetric(d.scope, d.metric)
+		if err == nil {
+			// Already exists, skip.
+			_ = existing
+			continue
+		}
+		if err != runtime.ErrTaskNotFound {
+			return err
+		}
+		resetTime, err := time.Parse(time.RFC3339Nano, d.reset)
+		if err != nil {
+			return err
+		}
+		limit := runtime.NewBudgetLimit(runtime.NextID(), d.scope, d.metric, d.limit, resetTime)
+		if err := store.InsertBudgetLimit(limit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func timeNowStr() string {
+	return time.Now().Format("2006-01-02 15:04:05")
+}
+
+// These methods are exposed on Core for CLI command handling.
+// They delegate to the internal engines.

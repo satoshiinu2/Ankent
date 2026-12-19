@@ -59,6 +59,89 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_priority ON tasks(priority DESC, created_at);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id            TEXT PRIMARY KEY,
+    title         TEXT,
+    created_at    TEXT NOT NULL,
+    last_active_at TEXT NOT NULL,
+    summary       TEXT,
+    status        TEXT DEFAULT 'active'
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_last_active ON sessions(last_active_at);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id          TEXT PRIMARY KEY,
+    session_id  TEXT NOT NULL,
+    role        TEXT NOT NULL,
+    content     TEXT NOT NULL,
+    timestamp   TEXT NOT NULL,
+    metadata    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, timestamp);
+
+CREATE TABLE IF NOT EXISTS goals (
+    id          TEXT PRIMARY KEY,
+    description TEXT NOT NULL,
+    status      TEXT NOT NULL,
+    priority    INTEGER NOT NULL DEFAULT 0,
+    source      TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_goals_status ON goals(status);
+
+CREATE TABLE IF NOT EXISTS experiences (
+    id                  TEXT PRIMARY KEY,
+    type                TEXT NOT NULL,
+    summary             TEXT NOT NULL,
+    rationale           TEXT,
+    result              TEXT,
+    learning            TEXT,
+    identity_consistency REAL,
+    usefulness_score    REAL,
+    created_at          TEXT NOT NULL,
+    related_session_id  TEXT,
+    related_message_id  TEXT,
+    related_goal_id     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_experiences_created_at ON experiences(created_at);
+
+CREATE TABLE IF NOT EXISTS autonomous_activity_results (
+    id          TEXT PRIMARY KEY,
+    trigger_type TEXT NOT NULL,
+    summary     TEXT NOT NULL,
+    details     TEXT,
+    status      TEXT NOT NULL DEFAULT 'unread',
+    created_at  TEXT NOT NULL,
+    read_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_autonomous_activity_status ON autonomous_activity_results(status);
+CREATE INDEX IF NOT EXISTS idx_autonomous_activity_created_at ON autonomous_activity_results(created_at);
+
+CREATE TABLE IF NOT EXISTS budget_limits (
+    id             TEXT PRIMARY KEY,
+    scope          TEXT NOT NULL,
+    metric         TEXT NOT NULL,
+    limit_value    INTEGER NOT NULL,
+    current_value  INTEGER NOT NULL DEFAULT 0,
+    reset_at       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_budget_limits_scope_metric ON budget_limits(scope, metric);
+
+CREATE TABLE IF NOT EXISTS identity_change_log (
+    id              TEXT PRIMARY KEY,
+    section         TEXT NOT NULL,
+    old_value       TEXT,
+    new_value       TEXT NOT NULL,
+    reason          TEXT NOT NULL,
+    changed_by      TEXT NOT NULL,
+    approval_status TEXT NOT NULL DEFAULT 'pending',
+    created_at      TEXT NOT NULL,
+    approved_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_identity_change_log_approval ON identity_change_log(approval_status);
 `
 	_, err := db.Exec(schema)
 	return err

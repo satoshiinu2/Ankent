@@ -2,213 +2,312 @@
 
 > Discover. Think. Plan. Execute. Evolve.
 
-This document describes the architecture of Ankent, a distributed autonomous
-multi-agent system. It is kept in sync with the implementation.
+This document describes the architecture of Ankent, a persistent, autonomous,
+personality-driven AI companion inspired by Muse. It is kept in sync with the
+implementation.
 
 ## 1. Overview
 
-Ankent continuously discovers opportunities, establishes goals, plans tasks,
-executes them, evaluates outcomes, and improves through accumulated experience.
+Ankent is not merely a task execution system or an LLM API wrapper. It is a
+persistent AI that maintains a consistent identity and personality, remembers
+conversations and experiences, reasons and makes decisions, develops interests
+and forms its own goals, and interacts naturally with users through a CLI
+interface.
 
-The initial implementation focuses on a **local runtime** before any
-distributed infrastructure is added (see AGENTS.md section 8).
+The initial primary interface is CLI. The first user-facing experience is an
+interactive conversational AI, not a task execution demonstration.
 
-## 2. Components
+NVIDIA NIM is an inference backend, not the identity or intelligence of Ankent
+itself.
 
-| Component | Responsibility |
-|-----------|----------------|
-| **Runtime** | Owns the persistent store, tracks registered agents, drives task execution from pending to terminal state. |
-| **Store** | SQLite persistence for tasks so state survives process restarts. |
-| **Coordinator** | Creates tasks and hands them to the runtime. Does not execute tasks. |
-| **Agent** | Persistent worker that picks up and executes tasks via registered executors. |
-| **Executor** | Performs the actual work of a single task type. Returns a result or error. |
-| **Task** | Unit of work: id, type, status, payload, result, error, timestamps. |
+## 2. Architecture Principles
 
-## 3. Task Lifecycle
+Responsibilities are conceptually separate:
 
-A task progresses through these statuses:
+- **Identity and personality** — who Ankent is
+- **Memory and knowledge** — what Ankent remembers
+- **Cognition and reasoning** — how Ankent thinks
+- **Motivation and goal formation** — what drives Ankent
+- **Perception and observation** — how Ankent senses input
+- **Planning and scheduling** — when Ankent acts
+- **Action and execution** — what Ankent does
+- **Evaluation and reflection** — how Ankent improves
+- **CLI interaction** — how Ankent communicates
+
+Personality is not implemented solely as a static system prompt. Persistent
+identity, memory, goals, and runtime state have explicit representations.
+
+The cognitive system is not coupled directly to a specific LLM provider. A
+provider abstraction (`internal/llm`) allows interchangeable inference backends.
+
+## 3. Components
+
+| Component | Package | Responsibility |
+|-----------|---------|---------------|
+| **CLI** | `cmd/ankent` | Interactive conversational interface, REPL loop, command handling |
+| **Session Manager** | `internal/session` | Session creation/resumption, context window building, message persistence |
+| **Cognitive Core** | `internal/cognitive` | Central orchestrator: think → plan → act → evaluate cycle |
+| **Cognition Engine** | `internal/cognition` | Input interpretation, reasoning, response generation |
+| **Identity Manager** | `internal/identity` | Identity/personality management, change approval flow |
+| **Memory Manager** | `internal/memory` | Versioned Markdown knowledge/experience store |
+| **Motivation Engine** | `internal/motivation` | Interests, curiosity, self-formed goals, autonomy triggers |
+| **Evaluation Engine** | `internal/evaluation` | Conditional evaluation: accuracy, usefulness, consistency, gap analysis |
+| **LLM Provider** | `internal/llm` | Inference backend abstraction (interface) |
+| **NVIDIA NIM Client** | `internal/nim` | OpenAI-compatible chat client implementing `runtime.Executor` and `llm.Provider` |
+| **Task Runtime** | `internal/runtime` | Task model, state machine, SQLite store, agent, coordinator (existing, preserved) |
+| **Coordinator** | `internal/runtime` | Task creation, priority scheduling, agent assignment (existing, redefined) |
+
+## 4. Data Flow
+
+### 4.1 Conversation Flow (user input trigger)
 
 ```
-pending  ->  running  ->  completed
-   \->  cancelled
-   \->  failed
-running  ->  completed
-   ->  failed
-   ->  cancelled
+User input
+    │
+    ▼
+CLI (REPL)
+    │
+    ▼
+Session Manager (context window building)
+    ├─ Recent 8 turns (raw, from messages table)
+    ├─ Session summary (long-term memory)
+    ├─ Identity (from identity.md)
+    ├─ Active goals (from goals table)
+    └─ Long-term memory excerpts
+    │
+    ▼
+Cognitive Core
+    ├─ Identity Manager (tone, constraints)
+    ├─ Memory Manager (past conversations, long-term memory)
+    ├─ Motivation Engine (related goals, interests)
+    │
+    ▼
+Cognition Engine (reasoning, response generation)
+    │
+    ├─ LLM Provider (NVIDIA NIM)
+    │
+    ▼
+Evaluation Engine (conditional: complex reasoning, task execution, failure,
+                     user correction, identity change proposal)
+    │
+    ├─ Memory Manager (evaluation result saved as experience)
+    │
+    ▼
+CLI (response displayed to user)
+    │
+    ▼
+Session Manager (messages persisted to SQLite)
 ```
 
-- **pending**: created, not yet picked up.
-- **running**: an agent is executing the task.
-- **completed**: finished successfully, result stored.
-- **failed**: execution failed, error stored.
-- **cancelled**: cancelled before completion.
+### 4.2 Autonomous Activity Flow
 
-`pending -> running -> completed/failed` is the normal execution path.
-`pending -> failed` is used when a task cannot be executed (e.g. no executor
-registered for its type). Terminal states (`completed`, `failed`, `cancelled`)
-have no outgoing transitions.
-
-Each task carries a `priority` integer (higher = more urgent). Pending tasks
-are listed and dispatched in priority order, so higher priority work is picked
-up first.
-
-Transitions are validated by `Task.Transition`. Persistence is handled by
-`Store.Update`; each persisted state is a valid state.
-
-## 4. Runtime
-
-The `Runtime` ties the store, agents, and coordinator together:
-
-- `RegisterAgent(agent)`: registers an agent so it can receive tasks.
-- `RunTask(ctx, task)`: executes a single pending task using the best-fit
-  registered agent, persisting after each transition.
-- `ListPending()`: returns all pending tasks ordered by priority (higher first),
-  then creation time.
-
-When no agent can execute a task type, the task is transitioned to `failed`
-with an explanatory error and persisted.
-
-## 5. Storage
-
-Tasks are stored in SQLite (WAL mode) at a configurable path. Schema:
-
-```sql
-CREATE TABLE tasks (
-    id         TEXT PRIMARY KEY,
-    type       TEXT NOT NULL,
-    status     TEXT NOT NULL,
-    priority   INTEGER NOT NULL DEFAULT 0,
-    payload    BLOB NOT NULL,
-    result     BLOB,
-    error      TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX idx_tasks_status ON tasks(status);
-CREATE INDEX idx_tasks_priority ON tasks(priority DESC, created_at);
+```
+Timer / goal change / issue detection / internal state change
+    │
+    ▼
+Cognitive Core (autonomous mode)
+    ├─ Motivation Engine (select priority goal)
+    ├─ Memory Manager (related experience)
+    │
+    ▼
+Cognition Engine (plan)
+    │
+    ├─ Budget check (API calls, tokens, execution time)
+    │
+    ▼
+Task Runtime (create task → coordinator → agent → executor)
+    │
+    ├─ Result stored in autonomous_activity_results (status: unread)
+    │
+    ▼
+Evaluation Engine (evaluate result)
+    │
+    ▼
+Memory Manager (save as experience)
 ```
 
-Timestamps are stored as RFC3339Nano. Tasks survive process restarts; reopening
-the store recovers the last persisted state of every task.
+## 5. Data Models
 
-## 6. Agent Execution
+### 5.1 Identity
 
-An `Agent` holds a map of task type -> `Executor`. `Agent.Run(ctx, task)`:
+Stored in `identity.md` (human-editable Markdown) with a change log in SQLite.
 
-1. Requires the task to be `pending`; transitions it to `running`.
-2. Looks up the executor for the task type.
-3. Executes the executor.
-4. On success: transitions to `completed`, stores the result.
-5. On executor error: transitions to `failed`, stores the error message.
-6. On context cancellation: returns `ctx.Err()` without marking the task failed,
-   leaving it `running` so it can be recovered/reclaimed.
+| Layer | Contents | Change Approval |
+|-------|----------|----------------|
+| Core | Name, self-awareness, principles | User approval required |
+| Values | Honesty, curiosity, cooperation | User approval required |
+| Interests | Topics of interest | AI autonomous update |
+| Experience | Learned experiences | AI autonomous update |
+| Preferences | User preferences | AI autonomous update |
 
-Executors must be safe for concurrent use and must not mutate persistent state
-directly; the runtime persists results.
+All changes recorded in `identity_change_log` with approval status
+(pending/approved/rejected).
 
-## 7. Sandbox
+### 5.2 Session
 
-Agent execution runs through the `Executor` interface. The sandbox backend
-(process / container / VM) is planned but not yet implemented. Execution must
-**not** be treated as secure until an isolation backend is implemented and
-tested (see AGENTS.md section 6 and the Reliability Requirements).
+| Field | Description |
+|-------|-------------|
+| id | Session identifier |
+| title | Auto-generated, user-changeable |
+| created_at | Creation timestamp |
+| last_active_at | Last activity timestamp |
+| summary | Session summary for long-term memory |
+| status | active / archived |
 
-## 8. Concurrency
+### 5.3 Context Window
 
-- `Agent` guards its executor registry with a `sync.RWMutex`.
-- `Runtime` guards its agent registry with a `sync.RWMutex`.
-- The SQLite store uses WAL mode for concurrent readers and serialized writers.
+Default composition (priority order):
+1. Identity (from identity.md)
+2. Current goals (active goals)
+3. Recent turns: 8 raw turns (configurable, token-limited)
+4. Session summary
+5. Long-term memory excerpts
 
-## 9. Memory System
+### 5.4 Other Models
 
-The Memory System stores Markdown knowledge and experience as versioned files
-on the filesystem (AGENTS.md section 5). Each record is a `.md` file alongside
-a `.version` sidecar holding a monotonic version number.
+- **Message**: role, content, timestamp, metadata (JSON)
+- **Goal**: description, status, priority, source (curiosity/issue/user_request)
+- **Experience**: type, summary, rationale, result, learning, scores
+- **AutonomousActivityResult**: trigger_type, summary, status (unread/read)
+- **BudgetLimit**: scope, metric, limit_value, current_value, reset_at
+- **Task** (existing): id, type, status, priority, payload, result, error
 
-- **Atomic writes**: content is written to a temp file in the same directory,
-  then renamed into place, so a crash never leaves a torn record.
-- **File-level write locking**: each record id has its own `sync.RWMutex`; reads
-  take a read lock, writes take a write lock, allowing concurrent readers and
-  serialized writers per file.
-- **Version tracking**: every `Write` bumps the record's version, providing
-  change history and rollback points.
-- **Operations**: `Read`, `Write`, `Delete`, `List`.
+## 6. Policies
 
-## 10. Autonomous Loop
+### 6.1 Identity Change Approval
 
-The Autonomous Loop implements the Observe -> Execute -> Evaluate cycle
-(AGENTS.md section 4). Each tick lists pending tasks through the runtime and
-executes each one, logging outcomes. Context cancellation aborts the current
-tick.
+- Core values, principles, important self-awareness: user approval required
+- Interests, experience, learning: AI autonomous update (auto-approved)
+- Temporary goals, preferences: AI autonomous update
+- All changes logged with approval status; pending changes await user approval
 
-- **Observe**: `Runtime.ListPending()` returns pending tasks in priority order.
-- **Execute**: `Runtime.RunTask()` runs each task through its registered agent.
-- **Evaluate**: outcomes are logged; failed tasks remain persisted for
-  inspection and recovery.
+### 6.2 Session Context
 
-- `Tick(ctx)`: a single iteration, useful for tests.
-- `Run(ctx)`: repeats on an interval until ctx is cancelled or `Stop()` is called.
+- Default: latest 8 turns (raw)
+- Token limit AND turn count limit (both enforced)
+- Per-model context upper limit configurable
+- Old conversations summarized/compressed when exceeding context length
+- Original conversation text persisted in SQLite (not summary-only)
 
-## 11. Completion Criteria (Core Runtime Milestone)
+### 6.3 Session Title
 
-1. A Coordinator creates a task. (`Coordinator.CreateTask`)
-2. The task is persisted in SQLite. (`Store.Insert`)
-3. An Agent receives and executes it. (`Runtime.RunTask` + `Agent.Run`)
-4. The result is persisted. (`Store.Update`)
-5. The system recovers task state after restarting. (reopen store on same DB)
+- Auto-generated by default (as a byproduct of inference, not extra API call)
+- User can manually change via `/session` command
 
-## 12. Configuration
+### 6.4 Autonomous Activity Notification
+
+At next startup, show:
+- Unread count
+- Concise summary of activities
+- Execution date/time
+- Success/failure status
+
+Details available via `/activity` command. Not all logs shown at startup.
+
+### 6.5 Evaluation Threshold
+
+Evaluation is conditionally triggered, not for every turn:
+
+**Evaluation targets:**
+- Complex reasoning/planning completion
+- Task/tool execution
+- Failures or unexpected results
+- User corrections or clear feedback
+- Important identity change proposals
+
+**Not evaluated:** Simple chat or greetings
+
+**Method:** Rule-based triggers + LLM evaluation combined. No simple negative-word
+string matching for determining evaluation targets.
+
+### 6.6 Budget Exceeded Behavior
+
+- LLM-requiring autonomous activities stop
+- Ankent itself does NOT exit; maintains:
+  - CLI status check
+  - Conversation/activity history viewing
+  - Settings changes
+  - State persistence
+  - Safe shutdown processing
+- Processing interrupted at safe points, state saved
+- Can resume when budget recovers
+- No automatic provider switching or limit ignoring when over budget
+
+## 7. Configuration
 
 Configuration is read from environment variables, with optional `.env` file
-support so secrets can be kept out of source control. The `internal/config`
-package loads `.env` at startup; variables already set in the environment take
-precedence over values in `.env`.
+support. The `internal/config` package loads `.env` at startup; variables already
+set in the environment take precedence over values in `.env`.
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
 | `ANKENT_DB` | SQLite database path | `./data/ankent.db` |
-| `ANKENT_EXECUTOR` | Executor to use: `echo` or `nim` | `echo` |
-| `ANKENT_TASK_TYPE` | Task type for the demo task | value of `ANKENT_EXECUTOR` |
-| `ANKENT_TASK_PAYLOAD` | Task payload for the demo task | `hello ankent` |
-| `NVIDIA_API_KEY` | NVIDIA NIM API key (required for `nim` executor) | *(none)* |
+| `ANKENT_IDENTITY_FILE` | Identity Markdown file path | `./identity.md` |
+| `ANKENT_SESSION_ID` | Resume specific session | (none) |
+| `ANKENT_SESSION_TITLE` | Title for new session | (auto-generated) |
+| `NVIDIA_API_KEY` | NVIDIA NIM API key (required) | (none) |
 | `NVIDIA_BASE_URL` | NIM API base URL | `https://integrate.api.nvidia.com/v1` |
-| `NVIDIA_MODEL` | Model name for chat completions | *(none)* |
-| `NVIDIA_TIMEOUT` | HTTP request timeout (Go duration format, e.g. `300s`) | `300s` |
-| `NVIDIA_STREAM` | Enable streaming (SSE) responses | `false` |
-| `NVIDIA_MAX_TOKENS` | Maximum tokens in model response | *(none)* |
+| `NVIDIA_MODEL` | Model name | (none) |
+| `NVIDIA_TIMEOUT` | HTTP request timeout | `300s` |
+| `NVIDIA_STREAM` | Enable streaming (SSE) | `false` |
+| `NVIDIA_MAX_TOKENS` | Maximum tokens in response | (none) |
 
-A `.env.example` file is provided as a template; copy it to `.env` and fill in
-your values. `.env` is gitignored and must not be committed.
+Budget configuration is stored in SQLite (`budget_limits` table) with defaults:
+- cycle/api_calls: 50, cycle/tokens: 100000, cycle/execution_seconds: 300
+- day/api_calls: 500, day/tokens: 1000000
 
-## 13. NVIDIA NIM Integration
+## 8. Existing Code Preservation
 
-The `internal/nim` package implements an OpenAI-compatible chat completion
-client for NVIDIA NIM. It implements `runtime.Executor`, so it can be registered
-with an `Agent` just like any other executor — the Agent Runtime knows nothing
-about NIM.
+The following existing components are preserved without modification:
 
-- **Request**: POST `<base-url>/chat/completions` with a JSON body containing
-  `model`, `messages` (single user message from the task payload), `temperature`,
-  and optionally `max_tokens` and `stream`. Authenticated with
-  `Authorization: Bearer <api-key>`.
-- **Response validation**: the response must contain a non-empty `choices`
-  array; `choices[0].message.content` must be non-empty. Empty or missing
-  content returns an error.
-- **Streaming (SSE)**: when `NVIDIA_STREAM=true`, the client uses
-  `text/event-stream` and accumulates `delta.content` chunks until `[DONE]`.
-  This avoids timeout issues on long non-streaming responses.
-- **Error handling**: missing `NVIDIA_API_KEY` returns an error (no silent
-  fallback to echo). Non-200 HTTP status codes return the status and body.
-  Context cancellation is propagated through `http.NewRequestWithContext`.
-- **No API key logging**: the `Authorization` header value is never logged.
-- **Timeout**: configurable via `NVIDIA_TIMEOUT` (Go duration, default `300s`).
+| Component | Package | Status |
+|-----------|---------|--------|
+| Task model & state machine | `internal/runtime/task.go` | Preserved, `NextID()` added |
+| Executor interface & Agent | `internal/runtime/agent.go` | Preserved |
+| Runtime | `internal/runtime/runtime.go` | Preserved |
+| Coordinator | `internal/runtime/coordinator.go` | Preserved, redefined scope |
+| Store (SQLite) | `internal/runtime/store.go` | Preserved, schema extended |
+| Memory System | `internal/memory/` | Preserved |
+| Autonomous Loop | `internal/loop/` | Preserved |
+| Configuration | `internal/config/` | Preserved |
+| NIM Client | `internal/nim/client.go` | Preserved, refactored for shared HTTP logic |
 
-To use: set `ANKENT_EXECUTOR=nim` and provide `NVIDIA_API_KEY` (and optionally
-`NVIDIA_MODEL` / `NVIDIA_BASE_URL` / `NVIDIA_TIMEOUT` / `NVIDIA_STREAM` /
-`NVIDIA_MAX_TOKENS`) via environment or `.env`.
+New store tables added in separate files:
+- `sessions.go`, `messages.go`, `goals.go`, `experiences.go`
+- `autonomous_activities.go`, `budget.go`, `identity_changes.go`
 
-## 14. Future Work
+## 9. CLI Requirements
 
-- Sandbox isolation backends.
-- Multi-agent: Coordinator, Core Agents, Specialist Agents.
-- Distribution across nodes.
+Running `ankent` starts an interactive session. The CLI supports:
+
+- Multi-turn conversation via REPL loop
+- Persistent conversation context (SQLite-backed)
+- Natural language interaction
+- Graceful session termination (`/exit`, Ctrl+C)
+- Clear error reporting (structured logging)
+
+The default execution does NOT run a one-shot demo and immediately exit.
+
+Special commands: `/exit`, `/help`, `/session`, `/sessions`, `/goal`, `/identity`, `/budget`, `/activity`
+
+## 10. Implementation Phases
+
+| Phase | Focus |
+|-------|-------|
+| Phase 0 | Design confirmation (this document) |
+| Phase 1 | LLM provider abstraction + NIM adaptation + interactive CLI |
+| Phase 2 | Identity / Personality |
+| Phase 3 | Memory Layer extension (sessions, messages, goals) |
+| Phase 4 | Motivation / Autonomous activity / Budget |
+| Phase 5 | Evaluation / Introspection |
+| Phase 6 | Integration and CLI completion |
+
+Phases 1-6 are implemented in this change. Documentation is synchronized with
+implementation.
+
+## 11. Future Work
+
+- Sandbox isolation backends for secure execution
+- More sophisticated context summarization
+- Multi-modal input support
+- Distributed operation across nodes

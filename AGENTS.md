@@ -1,138 +1,86 @@
-# Ankent
+# AGENTS.md
 
-> Discover. Think. Plan. Execute. Evolve.
+## Project Direction
 
-**Status:** Implementation Ready (Draft)
+Ankent aims to become a persistent, autonomous, personality-driven AI inspired by Muse.
 
-## 1. Overview
+It is not merely a task execution system or an LLM API wrapper.
 
-Ankent is a distributed autonomous multi-agent system.
+The primary goal is to build an AI that can:
 
-It continuously discovers opportunities, establishes goals, plans tasks, executes them, evaluates outcomes, and improves through accumulated experience.
+- Maintain a consistent identity and personality.
+- Remember conversations, experiences, and accumulated knowledge.
+- Reason, reflect, and make decisions.
+- Develop interests and form its own goals.
+- Proactively explore topics and pursue goals.
+- Maintain continuity across sessions and over time.
+- Interact naturally with users.
 
-## 2. Technology
+## Product Priorities
 
-| Area | Choice |
-|---|---|
-| Main Language | Go |
-| LLM | NVIDIA NIM |
-| State / Task Database | SQLite |
-| Knowledge / Memory | Markdown files |
-| File Storage | Filesystem |
-| Sandbox | Configurable backend |
-| Version History | Git-like revision system |
+The initial primary interface is CLI.
 
-## 3. Architecture
+The first user-facing experience should be an interactive conversational AI, not a task execution demonstration.
 
-### Agent Management
+The task system, scheduler, agents, and executors are internal capabilities that support the AI's behavior.
 
-Hierarchical management:
+NVIDIA NIM is an inference backend, not the identity or intelligence of Ankent itself.
 
-- **Coordinator:** Manages global goals, priorities, and resources.
-- **Core Agents:** Persistent agents that continuously observe and make decisions.
-- **Specialist Agents:** Dynamically created agents for specific tasks.
+## Architecture Principles
 
-### Runtime
+Keep these responsibilities conceptually separate:
 
-Responsible for:
-- Agent lifecycle
-- Task execution
-- State management
-- Scheduling
-- Resource management
+- Identity and personality
+- Memory and knowledge
+- Cognition and reasoning
+- Motivation and goal formation
+- Perception and observation
+- Planning and scheduling
+- Action and execution
+- Evaluation and reflection
+- CLI interaction
 
-### Communication
+Do not implement personality solely as a static system prompt.
 
-Hybrid communication model:
+Persistent identity, memory, goals, and runtime state should have explicit representations.
 
-- Messaging for agent-to-agent communication.
-- Shared storage for persistent state, knowledge, and artifacts.
+Avoid coupling the cognitive system directly to a specific LLM provider.
 
-The initial implementation may use local communication, while keeping distributed communication possible.
+## CLI Requirements
 
-## 4. Main Loop
+Running `ankent` should start an interactive session.
 
-Observe → Think → Discover → Plan → Schedule → Execute → Evaluate → Learn and Adapt → Repeat
+The CLI should support:
 
-Thinking is triggered periodically or by relevant events.
+- Multi-turn conversation.
+- Persistent conversation context.
+- Natural language interaction.
+- Graceful session termination.
+- Clear error reporting.
 
-## 5. Storage
+The default execution must not run a one-shot demo or milestone test and immediately exit.
 
-### SQLite
+Development tests and diagnostic commands should be separate from normal interactive execution.
 
-Stores:
-- Tasks
-- Agent states
-- Schedules
-- Execution history
-- Memory revision metadata
+## Development Rules
 
-### Filesystem
+- Read DESIGN.md before implementing features.
+- Treat DESIGN.md as the source of product requirements.
+- Inspect existing code before changing architecture.
+- Prefer incremental, testable implementations.
+- Preserve existing working functionality.
+- Do not introduce unnecessary abstractions.
+- Do not claim a feature is implemented without verifying it.
+- Keep documentation synchronized with implementation.
+- Never commit API keys or secrets.
+- Never automatically fall back to Echo in production.
+- Validate LLM-generated actions before execution.
+- Ensure autonomous activities have configurable resource limits and permissions.
 
-Stores:
-- Markdown knowledge and experiences
-- Agent configurations
-- Generated artifacts
-- Agent workspaces
+## Implementation Approach
 
-### Memory Management
+Prioritize delivering a coherent, usable AI experience over adding isolated infrastructure features.
 
-- File-level write locking.
-- Atomic file writes.
-- Version tracking.
-- Change history and rollback.
-- Git-like revision and diff capabilities.
+Do not optimize for completing a checklist of components at the expense of the overall product experience.
 
-Concurrent changes should be evaluated before being merged into shared knowledge.
-
-## 6. Sandbox
-
-Sandbox backends are configurable.
-
-Supported backend targets:
-- Process
-- Container
-- Virtual Machine
-
-The backend must be replaceable without changing Agent Runtime.
-
-Sandbox configuration controls:
-- CPU and memory limits
-- Execution timeout
-- Filesystem permissions
-- Network access
-
-Different backends do not necessarily provide equivalent security isolation.
-
-## 7. Continuous Evolution
-
-Ankent improves through:
-- Accumulating knowledge and experience.
-- Evaluating previous decisions.
-- Improving planning and execution strategies.
-- Discovering new capabilities.
-- Experimenting with proposed improvements.
-
-Changes should be measurable, reversible, and permission-controlled.
-
-## 8. Implementation Strategy
-
-Build incrementally:
-
-1. **Core Runtime:** Agent lifecycle, task model, SQLite persistence.
-2. **LLM Integration:** NVIDIA NIM and structured reasoning outputs.
-3. **Autonomous Loop:** Discovery, planning, scheduling, execution, evaluation.
-4. **Memory:** Markdown storage, locking, revisions.
-5. **Sandbox:** Configurable execution backends.
-6. **Multi-Agent:** Coordinator, Core Agents, Specialist Agents.
-7. **Distribution:** Communication and execution across multiple nodes.
-
-Avoid implementing distributed infrastructure before the local runtime works.
-
-## 9. Design Philosophy
-
-Ankent should not merely wait for instructions.
-
-It should independently discover opportunities, establish goals, organize work, execute tasks, and improve through experience.
-
-The system should continue evolving after its initial activation.
+When architectural decisions are unclear, evaluate them against the goal of building a persistent, autonomous AI companion.

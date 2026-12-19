@@ -2,9 +2,18 @@
 
 > Discover. Think. Plan. Execute. Evolve.
 
-Ankent is a distributed autonomous multi-agent system built in Go. It
-continuously discovers opportunities, establishes goals, plans tasks, executes
-them, evaluates outcomes, and improves through accumulated experience.
+Ankent is a persistent, autonomous, personality-driven AI companion built in Go,
+inspired by Muse. It maintains a consistent identity and personality, remembers
+conversations and experiences, reasons and makes decisions, develops interests
+and forms its own goals, and interacts naturally with users through a CLI
+interface.
+
+It is not merely a task execution system or an LLM API wrapper. The task
+system, scheduler, and executors are internal capabilities that support the AI's
+behavior.
+
+NVIDIA NIM is an inference backend, not the identity or intelligence of Ankent
+itself.
 
 ## Technology
 
@@ -13,21 +22,20 @@ them, evaluates outcomes, and improves through accumulated experience.
 | Language | Go 1.23+ |
 | LLM | NVIDIA NIM (OpenAI-compatible API) |
 | State / Task Database | SQLite (WAL mode) |
-| Knowledge / Memory | Versioned Markdown files |
-| File Storage | Filesystem |
+| Knowledge / Memory | Versioned Markdown files + SQLite |
 | Concurrency | File-level RWMutex locking, atomic writes |
 
 ## Project Status
 
-| Priority | Item | Status |
-|----------|------|--------|
-| 1 | Core Runtime (task model, state machine, SQLite store, agent, coordinator) | ✅ Complete |
-| 2 | Coordinator (task creation with priority, ordered dispatch) | ✅ Complete |
-| 3 | NVIDIA NIM Integration | ✅ Complete |
-| 4 | Memory System (versioned Markdown store) | ✅ Complete |
-| 5 | Autonomous Loop (observe → execute → evaluate) | ✅ Complete |
-| 6 | Sandbox isolation backends | ⏳ Planned |
-| — | Multi-agent distribution | ⏳ Future work |
+| Phase | Item | Status |
+|-------|------|--------|
+| 1 | LLM provider abstraction + interactive CLI | ✅ Complete |
+| 2 | Identity / Personality | ✅ Complete |
+| 3 | Memory Layer (sessions, messages, goals) | ✅ Complete |
+| 4 | Motivation / Autonomous activity / Budget | ✅ Complete |
+| 5 | Evaluation / Introspection | ✅ Complete |
+| 6 | Integration and CLI completion | ✅ Complete |
+| — | Sandbox isolation backends | ⏳ Planned |
 
 See [DESIGN.md](DESIGN.md) for architecture details and [AGENTS.md](AGENTS.md)
 for project vision and implementation strategy.
@@ -44,11 +52,14 @@ PATH=$HOME/go/bin:$PATH go build ./...
 # Run all tests
 PATH=$HOME/go/bin:$PATH go test ./...
 
-# Run the demo (echo executor)
+# Start the interactive CLI
 PATH=$HOME/go/bin:$PATH go run ./cmd/ankent
 ```
 
-### Using the NVIDIA NIM executor
+Running `ankent` starts an interactive session. Type your message and press Enter.
+Use `/help` to see available commands. Use `/exit` or Ctrl+C to exit gracefully.
+
+### Using NVIDIA NIM
 
 Copy `.env.example` to `.env` and fill in your values:
 
@@ -57,42 +68,61 @@ cp .env.example .env
 # Edit .env with your NVIDIA_API_KEY and optional settings
 ```
 
-Then run with the NIM executor:
-
-```bash
-ANKENT_EXECUTOR=nim PATH=$HOME/go/bin:$PATH go run ./cmd/ankent
-```
-
-Or with `.env` loaded automatically:
-
-```bash
-# The demo loads .env automatically at startup
-PATH=$HOME/go/bin:$PATH go run ./cmd/ankent
-```
+The CLI loads `.env` automatically at startup. NVIDIA NIM is the default and
+only inference backend — there is no silent fallback to echo.
 
 Configuration via environment variables:
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
-| `ANKENT_EXECUTOR` | `echo` or `nim` | `echo` |
-| `NVIDIA_API_KEY` | NVIDIA NIM API key (required for `nim`) | *(none)* |
-| `NVIDIA_BASE_URL` | NIM API base URL | `https://integrate.api.nvidia.com/v1` |
-| `NVIDIA_MODEL` | Model name | *(none)* |
 | `ANKENT_DB` | SQLite database path | `./data/ankent.db` |
+| `ANKENT_IDENTITY_FILE` | Identity Markdown file path | `./identity.md` |
+| `ANKENT_SESSION_ID` | Resume a specific session | (none) |
+| `ANKENT_SESSION_TITLE` | Title for a new session | (auto-generated) |
+| `NVIDIA_API_KEY` | NVIDIA NIM API key (required) | (none) |
+| `NVIDIA_BASE_URL` | NIM API base URL | `https://integrate.api.nvidia.com/v1` |
+| `NVIDIA_MODEL` | Model name | (none) |
+| `NVIDIA_TIMEOUT` | HTTP request timeout | `300s` |
+| `NVIDIA_STREAM` | Enable streaming (SSE) | `false` |
+| `NVIDIA_MAX_TOKENS` | Maximum tokens in response | (none) |
+
+## Available Commands
+
+| Command | Description |
+|---------|-------------|
+| `/exit`, `/quit` | Exit the session |
+| `/help` | Show available commands |
+| `/session` | Show current session info |
+| `/session <id>` | Switch to another session |
+| `/sessions` | List all sessions |
+| `/goal` | List active goals |
+| `/goal <text>` | Create a new goal |
+| `/identity` | Show current identity |
+| `/budget` | Show budget status |
+| `/activity` | Show unread autonomous activities |
+| `/activity read <id>` | Mark an activity as read |
 
 ## Project Structure
 
 ```
-cmd/ankent/          # CLI demo entry point
-internal/config/     # .env and environment variable loading
-internal/nim/        # NVIDIA NIM client (OpenAI-compatible API)
-internal/runtime/    # Task model, state machine, SQLite store, agent, coordinator, runtime
+cmd/ankent/          # Interactive CLI entry point
+internal/llm/        # LLM provider abstraction (interface)
+internal/nim/        # NVIDIA NIM client + llm.Provider adapter
+internal/cognitive/  # Cognitive Core (orchestrator)
+internal/cognition/  # Cognition Engine (reasoning, response generation)
+internal/identity/   # Identity Manager (personality, change approval)
+internal/session/    # Session Manager (context, persistence)
+internal/motivation/ # Motivation Engine (goals, autonomy triggers)
+internal/evaluation/ # Evaluation Engine (conditional evaluation)
+internal/runtime/    # Task model, state machine, SQLite store, agent, coordinator
 internal/memory/     # Versioned Markdown knowledge store
 internal/loop/       # Autonomous observe→execute→evaluate loop
+internal/config/     # .env and environment variable loading
+identity.md          # Human-editable identity file
 DESIGN.md            # Architecture documentation
 AGENTS.md            # Project vision and implementation strategy
 ```
 
 ## License
 
-MIT
+GNU GPL v2

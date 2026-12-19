@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/satoshiinu/ankent/internal/llm"
 	"github.com/satoshiinu/ankent/internal/runtime"
 )
 
@@ -93,21 +94,38 @@ func NewClient(config Config) *Client {
 // Execute sends the task payload as a user message to the model and returns
 // the assistant's reply as the result payload.
 func (c *Client) Execute(ctx context.Context, task *runtime.Task) ([]byte, error) {
+	messages := []chatMessage{{Role: "user", Content: string(task.Payload)}}
+	return c.chatCompletion(ctx, messages, c.config.Stream, nil)
+}
+
+// chatCompletion sends a chat completion request to NIM and returns the
+// assistant's reply content. When stream is true, onDelta is invoked for each
+// content chunk as it arrives. Temperature defaults to 0.7; maxTokens uses the
+// client config value.
+func (c *Client) chatCompletion(ctx context.Context, messages []chatMessage, stream bool, onDelta func(string) error) ([]byte, error) {
+	return c.chatCompletionWithOptions(ctx, messages, 0.7, 0, stream, onDelta)
+}
+
+// chatCompletionWithOptions sends a chat completion request with explicit
+// temperature and maxTokens overrides. A maxTokens of 0 means "use client
+// config".
+func (c *Client) chatCompletionWithOptions(ctx context.Context, messages []chatMessage, temperature float64, maxTokens int, stream bool, onDelta func(string) error) ([]byte, error) {
 	if c.config.APIKey == "" {
 		return nil, errors.New("NVIDIA_API_KEY is not set")
 	}
 
 	body := map[string]interface{}{
 		"model":       c.config.Model,
-		"messages":    []map[string]string{{"role": "user", "content": string(task.Payload)}},
-		"temperature": 0.7,
+		"messages":    chatMessagesToMaps(messages),
+		"temperature": temperature,
+		"stream":      stream,
 	}
-	if c.config.MaxTokens > 0 {
+	if maxTokens > 0 {
+		body["max_tokens"] = maxTokens
+	} else if c.config.MaxTokens > 0 {
 		body["max_tokens"] = c.config.MaxTokens
 	}
-	if c.config.Stream {
-		body["stream"] = true
-	}
+
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
@@ -135,10 +153,31 @@ func (c *Client) Execute(ctx context.Context, task *runtime.Task) ([]byte, error
 		return nil, fmt.Errorf("API error (status %d): %s", resp.StatusCode, string(raw))
 	}
 
-	if c.config.Stream {
-		return c.parseSSE(bytes.NewReader(raw))
+	if stream {
+		return c.parseSSE(raw, onDelta)
 	}
 
+	return c.parseResponse(raw)
+}
+
+// completeWithOptions performs a non-streaming completion with the given
+// temperature and maxTokens.
+func (c *Client) completeWithOptions(ctx context.Context, messages []chatMessage, temperature float64, opts *llm.Options) ([]byte, error) {
+	maxTokens := 0
+	if opts != nil && opts.MaxTokens > 0 {
+		maxTokens = opts.MaxTokens
+	}
+	return c.chatCompletionWithOptions(ctx, messages, temperature, maxTokens, false, nil)
+}
+
+// streamWithOptions performs a streaming completion with the given
+// temperature and maxTokens, invoking onDelta for each chunk.
+func (c *Client) streamWithOptions(ctx context.Context, messages []chatMessage, temperature float64, maxTokens int, onDelta func(string) error) ([]byte, error) {
+	return c.chatCompletionWithOptions(ctx, messages, temperature, maxTokens, true, onDelta)
+}
+
+// parseResponse parses a non-streaming chat completion response.
+func (c *Client) parseResponse(raw []byte) ([]byte, error) {
 	var parsed struct {
 		Choices []struct {
 			Message struct {
@@ -165,10 +204,11 @@ func (c *Client) Execute(ctx context.Context, task *runtime.Task) ([]byte, error
 }
 
 // parseSSE reads a Server-Sent Events response and accumulates the content
-// deltas until [DONE] is received.
-func (c *Client) parseSSE(body io.Reader) ([]byte, error) {
+// deltas until [DONE] is received. When onDelta is non-nil, it is invoked for
+// each content chunk.
+func (c *Client) parseSSE(raw []byte, onDelta func(string) error) ([]byte, error) {
 	var sb strings.Builder
-	scanner := bufio.NewScanner(body)
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
 	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
 
 	for scanner.Scan() {
@@ -193,7 +233,12 @@ func (c *Client) parseSSE(body io.Reader) ([]byte, error) {
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			continue
 		}
-		if len(chunk.Choices) > 0 {
+		if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" {
+			if onDelta != nil {
+				if err := onDelta(chunk.Choices[0].Delta.Content); err != nil {
+					return nil, err
+				}
+			}
 			sb.WriteString(chunk.Choices[0].Delta.Content)
 		}
 	}
@@ -208,6 +253,21 @@ func (c *Client) parseSSE(body io.Reader) ([]byte, error) {
 	}
 
 	return []byte(content), nil
+}
+
+// chatMessage is a single message in a chat completion request.
+type chatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// chatMessagesToMaps converts chatMessage slices to the NIM request format.
+func chatMessagesToMaps(messages []chatMessage) []map[string]string {
+	msgs := make([]map[string]string, 0, len(messages))
+	for _, m := range messages {
+		msgs = append(msgs, map[string]string{"role": m.Role, "content": m.Content})
+	}
+	return msgs
 }
 
 // Compile-time interface check.

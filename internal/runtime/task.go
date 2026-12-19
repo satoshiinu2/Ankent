@@ -92,3 +92,8 @@ func (t *Task) IsTerminal() bool {
 
 // ErrTaskNotFound is returned when a task does not exist in the store.
 var ErrTaskNotFound = errors.New("task not found")
+
+// NextID produces a simple unique task identifier.
+func NextID() string {
+	return fmt.Sprintf("id-%d", time.Now().UnixNano())
+}
