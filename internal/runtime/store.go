@@ -142,6 +142,66 @@ CREATE TABLE IF NOT EXISTS identity_change_log (
     approved_at     TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_identity_change_log_approval ON identity_change_log(approval_status);
+
+CREATE TABLE IF NOT EXISTS tools (
+    id            TEXT PRIMARY KEY,
+    name          TEXT NOT NULL UNIQUE,
+    description   TEXT NOT NULL,
+    input_schema  TEXT,
+    output_schema TEXT,
+    permissions   TEXT,
+    sandbox_required INTEGER DEFAULT 0,
+    destructive   INTEGER DEFAULT 0,
+    created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tools_name ON tools(name);
+
+CREATE TABLE IF NOT EXISTS tool_calls (
+    id           TEXT PRIMARY KEY,
+    tool_id      TEXT NOT NULL,
+    plan_step_id TEXT,
+    project_id   TEXT,
+    parameters   TEXT,
+    status       TEXT NOT NULL,
+    result       TEXT,
+    error        TEXT,
+    started_at   TEXT,
+    completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_tool_calls_status ON tool_calls(status);
+CREATE INDEX IF NOT EXISTS idx_tool_calls_project ON tool_calls(project_id);
+
+CREATE TABLE IF NOT EXISTS plans (
+    id          TEXT PRIMARY KEY,
+    project_id  TEXT NOT NULL,
+    session_id  TEXT NOT NULL,
+    description TEXT NOT NULL,
+    status      TEXT NOT NULL,
+    priority    INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_plans_project ON plans(project_id);
+CREATE INDEX IF NOT EXISTS idx_plans_status ON plans(status);
+
+CREATE TABLE IF NOT EXISTS plan_steps (
+    id           TEXT PRIMARY KEY,
+    plan_id      TEXT NOT NULL,
+    tool_id      TEXT,
+    project_id   TEXT NOT NULL,
+    description  TEXT NOT NULL,
+    depends_on   TEXT,
+    status       TEXT NOT NULL,
+    parameters   TEXT,
+    result       TEXT,
+    error        TEXT,
+    started_at   TEXT,
+    completed_at TEXT,
+    created_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_plan_steps_plan ON plan_steps(plan_id);
+CREATE INDEX IF NOT EXISTS idx_plan_steps_status ON plan_steps(status);
+CREATE INDEX IF NOT EXISTS idx_plan_steps_project ON plan_steps(project_id);
 `
 	_, err := db.Exec(schema)
 	return err

@@ -94,7 +94,7 @@ func main() {
 	}
 	fmt.Printf("Ankent session started (id: %s)\n", sess.ID)
 	fmt.Printf("Title: %s\n", sess.Title)
-	fmt.Println("Type your message and press Enter. Commands: /exit, /help, /session, /goal, /identity, /budget, /activity")
+	fmt.Println("Type your message and press Enter. Commands: /exit, /help, /session, /goal, /identity, /budget, /activity, /plan")
 	fmt.Println("Press Ctrl+C to exit.")
 	fmt.Println()
 
@@ -201,6 +201,8 @@ func handleCommand(input string, core *cognitive.Core, sessMgr *session.Manager,
 		fmt.Println("  /budget         - Show budget status")
 		fmt.Println("  /activity       - Show unread autonomous activities")
 		fmt.Println("  /activity read <id> - Mark an activity as read")
+		fmt.Println("  /plan               - List all plans")
+		fmt.Println("  /plan <id>          - Show plan details and steps")
 		return true, false, nil
 
 	case "/session":
@@ -325,6 +327,52 @@ func handleCommand(input string, core *cognitive.Core, sessMgr *session.Manager,
 				}
 				for _, a := range activities {
 					fmt.Printf("  %s [%s] %s (trigger: %s)\n", a.ID[:8], a.CreatedAt.Format("2006-01-02 15:04"), a.Summary, a.TriggerType)
+				}
+			}
+		}
+		return true, false, nil
+
+	case "/plan":
+		if len(parts) > 1 {
+			// Show plan details with steps.
+			planID := parts[1]
+			plan, err := core.GetPlan(planID)
+			if err != nil {
+				return true, false, fmt.Errorf("failed to get plan: %w", err)
+			}
+			fmt.Printf("Plan: %s (id: %s)\n", plan.Description, plan.ID)
+			fmt.Printf("  Status: %s, Priority: %d\n", plan.Status, plan.Priority)
+			fmt.Printf("  Project: %s, Session: %s\n", plan.ProjectID, plan.SessionID)
+			fmt.Printf("  Created: %s\n", plan.CreatedAt.Format("2006-01-02 15:04"))
+			steps, err := core.GetPlanSteps(planID)
+			if err != nil {
+				return true, false, fmt.Errorf("failed to get plan steps: %w", err)
+			}
+			fmt.Printf("  Steps (%d):\n", len(steps))
+			for _, s := range steps {
+				marker := "  "
+				switch s.Status {
+				case runtime.PlanStepStatusCompleted:
+					marker = "[✓]"
+				case runtime.PlanStepStatusFailed:
+					marker = "[✗]"
+				case runtime.PlanStepStatusRunning:
+					marker = "[→]"
+				}
+				fmt.Printf("    %s %s - %s (tool: %s, deps: %v)\n", marker, s.ID[:8], s.Description, s.ToolID, s.DependsOn)
+			}
+		} else {
+			// List all plans.
+			plans, err := store.ListPlans("", "")
+			if err != nil {
+				return true, false, fmt.Errorf("failed to list plans: %w", err)
+			}
+			if len(plans) == 0 {
+				fmt.Println("No plans.")
+			} else {
+				fmt.Println("Plans:")
+				for _, p := range plans {
+					fmt.Printf("  %s - %s (status: %s, priority: %d)\n", p.ID[:8], p.Description, p.Status, p.Priority)
 				}
 			}
 		}

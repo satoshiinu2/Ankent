@@ -36,6 +36,7 @@ go.work.sum
 # Ankent build artifacts and runtime data
 /bin/
 /data/
+/ankent
 
 # Claude Code operational memory index
 MEMORY.md

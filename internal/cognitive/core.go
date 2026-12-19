@@ -17,19 +17,23 @@ import (
 	"github.com/satoshiinu/ankent/internal/identity"
 	"github.com/satoshiinu/ankent/internal/llm"
 	"github.com/satoshiinu/ankent/internal/motivation"
+	"github.com/satoshiinu/ankent/internal/planner"
 	"github.com/satoshiinu/ankent/internal/runtime"
 	"github.com/satoshiinu/ankent/internal/session"
+	"github.com/satoshiinu/ankent/internal/tool"
 )
 
 // Core is the cognitive orchestrator.
 type Core struct {
-	store        *runtime.Store
-	provider     llm.Provider
-	identity     *identity.Manager
-	sessionMgr   *session.Manager
-	cognition    *cognition.Engine
-	motivation   *motivation.Engine
-	evaluation   *evaluation.Engine
+	store      *runtime.Store
+	provider   llm.Provider
+	identity   *identity.Manager
+	sessionMgr *session.Manager
+	toolReg    *tool.Registry
+	cognition  *cognition.Engine
+	motivation *motivation.Engine
+	evaluation *evaluation.Engine
+	planner    *planner.Planner
 }
 
 // NewCore creates a Cognitive Core with all sub-components wired together.
@@ -47,9 +51,22 @@ func (c *Core) ensureInitialized() error {
 	if c.cognition != nil {
 		return nil
 	}
+	// Create tool registry with default tools.
+	toolReg := tool.NewRegistry(c.store)
+	for _, t := range tool.DefaultTools() {
+		if err := toolReg.Register(t); err != nil {
+			if errors.Is(err, tool.ErrDuplicateTool) {
+				continue // already registered
+			}
+			return fmt.Errorf("register default tool: %w", err)
+		}
+	}
+	c.toolReg = toolReg
+
 	c.cognition = cognition.NewEngine(c.provider)
 	c.motivation = motivation.NewEngine(c.store)
 	c.evaluation = evaluation.NewEngine(c.provider, c.store)
+	c.planner = planner.NewPlanner(c.store, c.toolReg, c.provider)
 	return nil
 }
 
@@ -293,4 +310,60 @@ func (c *Core) ListUnreadActivities(limit int) ([]*runtime.AutonomousActivityRes
 // MarkActivityRead marks an autonomous activity result as read.
 func (c *Core) MarkActivityRead(id string) error {
 	return c.store.MarkAutonomousActivityRead(id)
+}
+
+// CreatePlan decomposes a user request into a Plan with executable steps.
+func (c *Core) CreatePlan(request, projectID, sessionID string) (*runtime.Plan, error) {
+	if err := c.ensureInitialized(); err != nil {
+		return nil, fmt.Errorf("initialize core: %w", err)
+	}
+	return c.planner.Decompose(context.Background(), request, projectID, sessionID)
+}
+
+// GetPlan returns a plan by ID.
+func (c *Core) GetPlan(planID string) (*runtime.Plan, error) {
+	if err := c.ensureInitialized(); err != nil {
+		return nil, fmt.Errorf("initialize core: %w", err)
+	}
+	return c.planner.GetPlan(planID)
+}
+
+// GetPlanSteps returns all steps for a plan.
+func (c *Core) GetPlanSteps(planID string) ([]*runtime.PlanStep, error) {
+	if err := c.ensureInitialized(); err != nil {
+		return nil, fmt.Errorf("initialize core: %w", err)
+	}
+	return c.planner.GetPlanSteps(planID)
+}
+
+// GetReadySteps returns steps ready to execute for a plan.
+func (c *Core) GetReadySteps(planID string) ([]*runtime.PlanStep, error) {
+	if err := c.ensureInitialized(); err != nil {
+		return nil, fmt.Errorf("initialize core: %w", err)
+	}
+	return c.planner.GetReadySteps(planID)
+}
+
+// MarkStepCompleted marks a plan step as completed.
+func (c *Core) MarkStepCompleted(stepID, result string) error {
+	if err := c.ensureInitialized(); err != nil {
+		return fmt.Errorf("initialize core: %w", err)
+	}
+	return c.planner.MarkStepCompleted(stepID, result)
+}
+
+// MarkStepFailed marks a plan step as failed.
+func (c *Core) MarkStepFailed(stepID, errMsg string) error {
+	if err := c.ensureInitialized(); err != nil {
+		return fmt.Errorf("initialize core: %w", err)
+	}
+	return c.planner.MarkStepFailed(stepID, errMsg)
+}
+
+// IsPlanComplete returns true if all steps in the plan are terminal.
+func (c *Core) IsPlanComplete(planID string) (bool, error) {
+	if err := c.ensureInitialized(); err != nil {
+		return false, fmt.Errorf("initialize core: %w", err)
+	}
+	return c.planner.IsPlanComplete(planID)
 }

@@ -655,14 +655,49 @@ Special commands: `/exit`, `/help`, `/session`, `/sessions`, `/goal`, `/identity
 | Phase 4 | Motivation / Autonomous activity / Budget | ✅ Complete |
 | Phase 5 | Evaluation / Introspection | ✅ Complete |
 | Phase 6 | Integration and CLI completion | ✅ Complete |
-| Phase 7 | Tool Registry + Planner (work decomposition) | 📝 Designed |
+| Phase 7 | Tool Registry + Planner (work decomposition) | ✅ Complete |
 | Phase 8 | Action Executor + Sandbox (isolated execution) | 📝 Designed |
 | Phase 9 | Artifact Management (versioned artifact storage) | 📝 Designed |
 | Phase 10 | Enhanced Evaluation (plan-vs-actual verification, replanning) | 📝 Designed |
 | Phase 11 | Project Management + Work Continuity | 📝 Designed |
 | Phase 12 | Integration: conversation → project context → work → artifacts → verification | 📝 Designed |
 
-Phases 1-6 are implemented. Phases 7-12 are designed in this document and await implementation.
+Phases 1-7 are implemented. Phases 8-12 are designed in this document and await implementation.
+
+### 10.1 Phase 7: Tool Registry + Planner (Implemented)
+
+Phase 7 introduces the ability to decompose user requests into executable work units (Plans) made of steps (PlanSteps) that reference tools from the Tool Registry.
+
+**Tool Registry** (`internal/tool`):
+- Separates tool definition from execution (execution is Phase 8 / Action Executor).
+- `Registry` manages tools by ID and name, with CRUD operations (`Register`, `Get`, `GetByID`, `GetByName`, `List`, `Update`, `Delete`).
+- `ValidateTool` rejects invalid tool definitions (empty name, malformed JSON Schema input/output schemas, unknown permission zones).
+- `Register` rejects duplicate tool names (`ErrDuplicateTool`).
+- `LLMDefinitions()` emits LLM-aware tool definitions in JSON Schema function-calling format for the planner.
+- `CheckPermission` / `ClassifyZone` enforce permission zones: `ZoneProject`, `ZoneProjectExternal`, `ZoneDestructive`.
+- `DefaultTools()` provides five built-in tools: `file_read`, `file_write`, `code_exec`, `network_request`, `memory_search`.
+- `LoadFromStore` hydrates the registry from SQLite (`tools` table).
+- Persistence: `tools` and `tool_calls` tables in SQLite (WAL mode, foreign keys on).
+- Covered by `internal/tool/registry_test.go` (10 tests).
+
+**Planner** (`internal/planner`):
+- `Decompose` takes a user request and creates a `Plan` with `PlanStep`s, using either LLM-based or heuristic decomposition.
+- Heuristic decomposition (`buildSteps`) detects intent keywords (read/write/exec/network) and chains steps with dependencies.
+- LLM-based decomposition (`decomposeWithLLM`) prompts the LLM to emit a JSON plan, resolves tool names to IDs, rejects forward references (`depends_on` must reference earlier step indices), and validates parameters.
+- `validateSteps` checks: all tool IDs exist, no circular dependencies (DFS-based `detectCycles`), all `depends_on` references resolve to known steps.
+- `GetReadySteps` returns pending steps whose dependencies are all completed.
+- `MarkStepCompleted` / `MarkStepFailed` transition step state; `Replan` creates a successor plan marking the original abandoned.
+- `IsPlanComplete` / `PlanHasFailure` report plan lifecycle state.
+- Persistence: `plans` and `plan_steps` tables in SQLite; `PlanStepStatus` state machine with terminal states (completed/failed/cancelled).
+- Covered by `internal/planner/planner_test.go` (12 tests).
+
+**Cognitive Core integration** (`internal/cognitive/core.go`):
+- `Core` holds `toolReg *tool.Registry` and `planner *planner.Planner`, initialized lazily in `ensureInitialized` with default tools.
+- Plan methods: `CreatePlan`, `GetPlan`, `GetPlanSteps`, `GetReadySteps`, `MarkStepCompleted`, `MarkStepFailed`, `IsPlanComplete`.
+
+**CLI** (`cmd/ankent/main.go`):
+- `/plan` — lists all plans.
+- `/plan <id>` — shows plan details and steps with status markers.
 
 ## 11. Test Plan
 
@@ -682,6 +717,9 @@ Phases 1-6 are implemented. Phases 7-12 are designed in this document and await 
 | 6 | `internal/cognitive` | Implemented | ❌ None | ❌ None | **Not tested** |
 | 6 | `cmd/ankent` | Implemented | ❌ None | ❌ None | **Not tested** |
 | — | `internal/runtime` | Implemented (existing) | ✅ 21 tests | ❌ None | Unit tested |
+| 7 | `internal/tool` | Implemented | ✅ 10 tests | ✅ SQLite (store) | Unit tested; registry + CRUD |
+| 7 | `internal/planner` | Implemented | ✅ 12 tests | ✅ SQLite (store) | Unit tested; decomposition, validation, cycle detection |
+| 7 | `internal/cognitive` | Implemented | ❌ None | ❌ None | Plan methods wired; not unit tested |
 
 ### 11.2 "Implemented" vs "Thoroughly Tested"
 
