@@ -157,9 +157,49 @@ tick.
 4. The result is persisted. (`Store.Update`)
 5. The system recovers task state after restarting. (reopen store on same DB)
 
-## 12. Future Work
+## 12. Configuration
 
-- NVIDIA NIM integration (LLM-backed reasoning and executor).
+Configuration is read from environment variables, with optional `.env` file
+support so secrets can be kept out of source control. The `internal/config`
+package loads `.env` at startup; variables already set in the environment take
+precedence over values in `.env`.
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `ANKENT_DB` | SQLite database path | `./data/ankent.db` |
+| `ANKENT_EXECUTOR` | Executor to use: `echo` or `nim` | `echo` |
+| `ANKENT_TASK_TYPE` | Task type for the demo task | value of `ANKENT_EXECUTOR` |
+| `ANKENT_TASK_PAYLOAD` | Task payload for the demo task | `hello ankent` |
+| `NVIDIA_API_KEY` | NVIDIA NIM API key (required for `nim` executor) | *(none)* |
+| `NVIDIA_BASE_URL` | NIM API base URL | `https://integrate.api.nvidia.com/v1` |
+| `NVIDIA_MODEL` | Model name for chat completions | *(none)* |
+
+A `.env.example` file is provided as a template; copy it to `.env` and fill in
+your values. `.env` is gitignored and must not be committed.
+
+## 13. NVIDIA NIM Integration
+
+The `internal/nim` package implements an OpenAI-compatible chat completion
+client for NVIDIA NIM. It implements `runtime.Executor`, so it can be registered
+with an `Agent` just like any other executor — the Agent Runtime knows nothing
+about NIM.
+
+- **Request**: POST `<base-url>/chat/completions` with a JSON body containing
+  `model`, `messages` (single user message from the task payload), `temperature`,
+  and `max_tokens`. Authenticated with `Authorization: Bearer <api-key>`.
+- **Response validation**: the response must contain a non-empty `choices`
+  array; `choices[0].message.content` must be non-empty. Empty or missing
+  content returns an error.
+- **Error handling**: missing `NVIDIA_API_KEY` returns an error (no silent
+  fallback to echo). Non-200 HTTP status codes return the status and body.
+  Context cancellation is propagated through `http.NewRequestWithContext`.
+- **No API key logging**: the `Authorization` header value is never logged.
+
+To use: set `ANKENT_EXECUTOR=nim` and provide `NVIDIA_API_KEY` (and optionally
+`NVIDIA_MODEL` / `NVIDIA_BASE_URL`) via environment or `.env`.
+
+## 14. Future Work
+
 - Sandbox isolation backends.
 - Multi-agent: Coordinator, Core Agents, Specialist Agents.
 - Distribution across nodes.
